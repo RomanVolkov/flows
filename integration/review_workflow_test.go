@@ -21,37 +21,30 @@ func TestReviewOpenPRsWorkflowAndSchedule(t *testing.T) {
 	_ = reg.RegisterBuiltins()
 	_ = reg.RegisterPackage(catalog.PackageProvenance{
 		PackageID: "github", Namespace: "github", Version: "1.0.0", Origin: "user", Enabled: true,
-		Operations: []catalog.OperationDescriptor{{ID: "github.list-pull-requests", ExecutionKind: catalog.ExecPlugin, ReadOnly: true}},
-	})
-	_ = reg.RegisterPackage(catalog.PackageProvenance{
-		PackageID: "gitlab", Namespace: "gitlab", Version: "1.0.0", Origin: "user", Enabled: true,
-		Operations: []catalog.OperationDescriptor{{ID: "gitlab.list-merge-requests", ExecutionKind: catalog.ExecPlugin, ReadOnly: true}},
+		Operations: []catalog.OperationDescriptor{{ID: "github.list-assigned-pull-requests", ExecutionKind: catalog.ExecPlugin, ReadOnly: true}},
 	})
 	if _, diags := workflow.Compile(def, reg, nil); len(diags) > 0 {
 		t.Fatalf("compile diagnostics: %+v", diags)
 	}
 
-	// Required unbound input fails cleanly.
-	if _, err := workflow.ResolveInputs(def, map[string]any{}); err == nil {
-		t.Fatal("expected error for missing required repository input")
-	}
-	bound, err := workflow.ResolveInputs(def, map[string]any{"repository": "flows/core"})
+	// This workflow discovers the authenticated user's assigned PRs without launch inputs.
+	bound, err := workflow.ResolveInputs(def, map[string]any{})
 	if err != nil {
 		t.Fatalf("resolve inputs: %v", err)
 	}
-	if bound["provider"] != "github" || bound["reviewer_harness"] != "claude" {
-		t.Fatalf("unexpected defaults: %v", bound)
+	if len(bound) != 0 {
+		t.Fatalf("expected no launch inputs, got: %v", bound)
 	}
 
-	// Zero, one, and many PRs fan-out expansion + deduplication by repo:number:head_sha.
+	// Zero, one, and many assigned PRs expand into distinct review sessions.
 	for _, n := range []int{0, 1, 3} {
 		var items []any
 		for i := 1; i <= n; i++ {
-			items = append(items, map[string]any{"id": i, "head_sha": "sha-1"})
+			items = append(items, map[string]any{"repository": "flows/core", "number": i, "head_sha": "sha-1"})
 		}
 		expanded, err := engine.ExpandFanOut("run-1", "review_pr", "review_pr", items, func(it any) (string, error) {
 			m := it.(map[string]any)
-			return fmt.Sprintf("flows/core:%d:%s", m["id"].(int), m["head_sha"].(string)), nil
+			return fmt.Sprintf("%s:%d:%s", m["repository"].(string), m["number"].(int), m["head_sha"].(string)), nil
 		})
 		if err != nil {
 			t.Fatalf("expand %d: %v", n, err)
@@ -72,7 +65,7 @@ func TestReviewOpenPRsWorkflowAndSchedule(t *testing.T) {
 		WorkflowID:    "review-open-prs",
 		Cron:          "0 9 * * *",
 		Timezone:      "America/New_York",
-		InputBindings: map[string]any{"repository": "flows/core"},
+		InputBindings: map[string]any{},
 		Enabled:       true,
 		OverlapRule:   schedule.OverlapForbid,
 	}, def); err != nil {
