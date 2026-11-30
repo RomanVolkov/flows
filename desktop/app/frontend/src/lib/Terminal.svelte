@@ -3,15 +3,26 @@
  import { Terminal } from '@xterm/xterm'
  import '@xterm/xterm/css/xterm.css'
  import {terminalThemeFor,monoStack,theme} from './theme'
- let {attempt,title,close}:{attempt:string;title:string;close:()=>void}=$props()
+ import {request} from './workspace'
+ let {attempt,title,history=false,close}:{attempt:string;title:string;history?:boolean;close:()=>void}=$props()
  let box:HTMLDivElement, status=$state('Connecting…')
  onMount(()=>{
   const api=window.go.main.App
   const term=new Terminal({fontFamily:monoStack($theme),fontSize:$theme.font_size,theme:terminalThemeFor($theme),cursorStyle:'block',cursorBlink:true,disableStdin:true})
   term.open(box)
   let closed=false, id='', owner=false
-  let pending=Promise.resolve()
   const fail=(e:unknown)=>{if(!closed)status=String(e)}
+  if(history){
+   status='Loading saved output…'
+   void request<{screen?:string}>('preview',attempt).then(result=>{
+    if(closed)return
+    const bytes=result.screen?Uint8Array.from(atob(result.screen),c=>c.charCodeAt(0)):new Uint8Array()
+    if(bytes.length)term.write(bytes)
+    status='Saved output · read only'
+   }).catch(fail)
+   return ()=>{closed=true;term.dispose()}
+  }
+  let pending=Promise.resolve()
   const observer=new ResizeObserver(resize)
   observer.observe(box)
   function resize(){

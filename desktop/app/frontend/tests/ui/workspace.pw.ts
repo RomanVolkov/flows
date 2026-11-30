@@ -98,6 +98,20 @@ test('requests a harness generated node title from the inspector', async ({ page
   })
 })
 
+test('opens saved output for a failed harness attempt without attaching it', async ({ page, launch }) => {
+  const failed = structuredClone(running)
+  failed.workspace.nodes![0].status = 'failed'
+  failed.workspace.attempts![0].status = 'failed'
+  failed.sessions = []
+  await launch(failed)
+  await page.keyboard.press('ArrowRight')
+  await page.getByRole('button', { name: 'Open last output' }).click()
+  const terminal = page.getByRole('dialog', { name: 'Review changes' })
+  await expect(terminal.getByText('Saved output · read only')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.some(c => c.action === 'attachScreen'))).toBe(false)
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.some(c => c.action === 'preview'))).toBe(true)
+})
+
 test('uses the native terminal bridge without opening a duplicate canvas attach', async ({ page, launch }) => {
   await launch(running, { native: true })
   await page.keyboard.press('ArrowRight')
@@ -249,7 +263,7 @@ test('keeps Settings section labels apart and closes with Cmd+W', async ({ page,
   await launch()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Settings' })
-  await expect(dialog.getByText('Version 1.1.5')).toBeVisible()
+  await expect(dialog.getByText('Version 1.1.7')).toBeVisible()
   const navigation = dialog.getByRole('navigation', { name: 'Settings sections' })
   const scheduled = navigation.getByRole('button', { name: /Scheduled workflows/ })
   const title = scheduled.locator('strong')
@@ -264,6 +278,38 @@ test('keeps Settings section labels apart and closes with Cmd+W', async ({ page,
 
   await page.keyboard.press('Meta+w')
   await expect(dialog).toHaveCount(0)
+})
+
+test('stores and removes global environment variables from Settings', async ({ page, launch }) => {
+  await launch()
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const request = app.Request
+    let names: string[] = []
+    app.Request = async (action, payload) => {
+      if (action === 'environment') return JSON.stringify({ names })
+      if (action === 'saveEnvironment') {
+        const item = JSON.parse(payload)
+        if (!names.includes(item.name)) names.push(item.name)
+        return JSON.stringify({ name: item.name })
+      }
+      if (action === 'deleteEnvironment') {
+        names = names.filter(name => name !== payload)
+        return JSON.stringify({ deleted: payload })
+      }
+      return request(action, payload)
+    }
+  })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByRole('button', { name: /Environment/ }).click()
+  await dialog.getByLabel('Variable name').fill('YOUTRACK_TOKEN')
+  await dialog.getByLabel('Value').fill('secret-token')
+  await dialog.getByRole('button', { name: 'Save variable' }).click()
+  await expect(dialog.getByText('YOUTRACK_TOKEN')).toBeVisible()
+  await expect(dialog.getByText('secret-token')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Remove' }).click()
+  await expect(dialog.getByText('YOUTRACK_TOKEN')).toHaveCount(0)
 })
 
 test('renders adaptive workflow controls and reports missing required inputs', async ({ page, launch }) => {

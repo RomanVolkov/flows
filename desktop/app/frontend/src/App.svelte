@@ -16,7 +16,7 @@
  let sessions=$state<LiveSession[]>([])
  let graph=$derived(graphOf(snapshot,sessions)), selection=$state<string[]>([])
  let selected=$derived(selection.length===1?selection[0]:undefined)
- let term=$state<{id:string;title:string;agent:string}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
+ let term=$state<{id:string;title:string;agent:string;history?:boolean}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
  let attention = $state(new Set<string>())
  function receive(state: {workspace:Workspace;sessions:LiveSession[]}) {
    const previous = new Map((snapshot.nodes ?? []).map(n => [n.id,n.status]))
@@ -43,6 +43,7 @@
    const live = sessionsOf(graph, id).filter(s => s.exit == null && s.attempt).at(-1)
    if (live?.attempt) term = {id:live.attempt, title:graph.nodes.get(id)?.title ?? id, agent:live.agent}
  }
+ function inspect(attempt:string,agent:string){term={id:attempt,title:graph.nodes.get(selected??'')?.title??'Session output',agent,history:true}}
  function shortcut(e:KeyboardEvent) {
    const target=e.target instanceof HTMLElement?e.target:undefined
    if (e.defaultPrevented || target?.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -67,9 +68,9 @@
 <div class="app">{#if error}<div class="banner">The daemon does not answer: {error}. Retrying…</div>{/if}
 <header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
 <div class="main"><div class="canvas"><Canvas {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
-{#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} onremove={id=>askRemove([id])}/>
+{#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} oninspect={inspect} onremove={id=>askRemove([id])}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>
-{#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} onclose={()=>term=undefined}/>{/key}{/if}
+{#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} history={term.history??false} onclose={()=>term=undefined}/>{/key}{/if}
 {#if creating}<NewSession started={(id:string)=>{selection=[id];creating=false}} close={()=>creating=false}/>{/if}
 {#if shortcutsOpen}<Shortcuts onclose={()=>shortcutsOpen=false}/>{/if}
 {#if removing}<div class="overlay" role="dialog" aria-label="Remove" tabindex="-1" onkeydown={e=>{if(e.key==='Escape'&&!removeBusy){e.preventDefault();removing=undefined}}}><form class="confirm" onsubmit={e=>{e.preventDefault();removeNodes()}}>

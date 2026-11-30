@@ -10,7 +10,8 @@
  const packageIssues=$derived(entries.filter(entry=>entry.status==='invalid'||entry.status==='preparing'))
  let libraryRefresh=0
  let error=$state(''), busy=$state(false)
- let section=$state<'general'|'schedules'>('general')
+ let section=$state<'general'|'environment'|'schedules'>('general')
+ let environmentNames=$state<string[]>([]), environmentName=$state(''), environmentValue=$state('')
  let workflows=$state<any[]>([]), schedules=$state<any[]>([]), scheduleWorkflow=$state(''), scheduleCron=$state('0 9 * * 1-5'), scheduleTimezone=$state('Local'), scheduleValues=$state<Record<string,unknown>>({})
  const scheduleDefinition=$derived(workflows.find(w=>w.id===scheduleWorkflow))
  async function refreshLibrary(){
@@ -22,10 +23,10 @@
  }
  async function load(){
   try{
-   const [settings,harnesses,workflowResult,scheduleResult,version]=await Promise.all([
-    request<any>('settings'),request<{id:string;version:string}[]>('harnesses'),request<{workflows:any[]}>('workflows'),request<any[]>('schedules'),window.go.main.App.Version?.()??Promise.resolve('dev'),
+   const [settings,harnesses,workflowResult,scheduleResult,environmentResult,version]=await Promise.all([
+    request<any>('settings'),request<{id:string;version:string}[]>('harnesses'),request<{workflows:any[]}>('workflows'),request<any[]>('schedules'),request<{names:string[]}>('environment'),window.go.main.App.Version?.()??Promise.resolve('dev'),
    ])
-   value=settings;available=harnesses;workflows=workflowResult.workflows??[];schedules=scheduleResult??[];appVersion=version
+   value=settings;available=harnesses;workflows=workflowResult.workflows??[];schedules=scheduleResult??[];environmentNames=environmentResult.names??[];appVersion=version
    if(!scheduleWorkflow&&workflows.length)chooseScheduleWorkflow(workflows[0].id)
    await refreshLibrary()
    if(value.terminal.font_family==='Iosevka Mono')value.terminal.font_family='IosevkaTerm Nerd Font Mono'
@@ -38,6 +39,8 @@
  function chooseScheduleWorkflow(id:string){scheduleWorkflow=id;scheduleValues=Object.fromEntries((workflows.find(w=>w.id===id)?.form.fields??[]).map((field:any)=>[field.name,field.default]))}
  async function addSchedule(){if(!scheduleDefinition||busy)return;const result=coerceWorkflowInputs(scheduleDefinition.form.fields,scheduleValues);if(Object.keys(result.errors).length){error=Object.entries(result.errors).map(([k,v])=>`${k}: ${v}`).join(' · ');return}busy=true;error='';try{await request('putSchedule',JSON.stringify({workflow_id:scheduleWorkflow,cron:scheduleCron,timezone:scheduleTimezone,input_bindings:result.inputs,enabled:true}));schedules=await request<any[]>('schedules')}catch(e){error=String(e)}finally{busy=false}}
  async function removeSchedule(id:string){if(busy)return;busy=true;error='';try{await request('deleteSchedule',id);schedules=await request<any[]>('schedules')}catch(e){error=String(e)}finally{busy=false}}
+ async function saveEnvironment(){if(busy||!environmentName.trim()||!environmentValue)return;busy=true;error='';try{await request('saveEnvironment',JSON.stringify({name:environmentName.trim(),value:environmentValue}));environmentNames=(await request<{names:string[]}>('environment')).names??[];environmentName='';environmentValue=''}catch(e){error=String(e)}finally{busy=false}}
+ async function removeEnvironment(name:string){if(busy)return;busy=true;error='';try{await request('deleteEnvironment',name);environmentNames=environmentNames.filter(item=>item!==name)}catch(e){error=String(e)}finally{busy=false}}
  $effect(() => {
    if (!open) return
    void load()
@@ -60,6 +63,7 @@
  <header class="modal-head"><div><h2>Settings</h2><p>Configure Flows for this machine. <span class="app-version">Version {appVersion||'dev'}</span></p></div><button class="close" aria-label="Close settings" onclick={close}>×</button></header>
  <div class="modal-body"><nav class="sections" aria-label="Settings sections">
   <button class:active={section==='general'} onclick={()=>section='general'}><strong>General</strong><small>Harness, terminal, library</small></button>
+  <button class:active={section==='environment'} onclick={()=>section='environment'}><strong>Environment</strong><small>Variables for harnesses and tools</small></button>
   <button class:active={section==='schedules'} onclick={()=>section='schedules'}><strong>Scheduled workflows</strong><small>Recurring runs and inputs</small></button>
  </nav><main class="settings-content">
  {#if section==='general'}
@@ -72,6 +76,11 @@
    <div class="library-row"><span>Tools <span class="count mono">{count('tool')}</span></span><button class="folder" onclick={()=>openFolder('tools')}>Open folder</button></div>
    {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{/if}</li>{/each}</ul>{/if}</section>
   {/if}
+ {:else if section==='environment'}
+  <section><h3>Flows environment</h3><p class="hint">Values are stored in your macOS login Keychain and passed to harnesses and workflow tools launched by Flows. Changes apply to new runs.</p>
+   {#if environmentNames.length}<div class="env-list" aria-label="Stored environment variables">{#each environmentNames as name (name)}<div class="env-item"><span class="mono">{name}</span><span class="env-secret" aria-label="Stored value">••••••••</span><button class="folder" disabled={busy} onclick={()=>removeEnvironment(name)}>Remove</button></div>{/each}</div>{:else}<p class="hint">No stored environment variables.</p>{/if}
+   <div class="env-form"><label>Variable name<input class="mono" bind:value={environmentName} placeholder="YOUTRACK_TOKEN" autocomplete="off" spellcheck="false"/></label><label>Value<input type="password" bind:value={environmentValue} placeholder="Secret value" autocomplete="new-password"/></label><button class="schedule-add" disabled={busy||!environmentName.trim()||!environmentValue} onclick={saveEnvironment}>Save variable</button></div>
+  </section>
  {:else}
   <section><h3>Scheduled workflows</h3><p class="hint">Run a workflow on a cron schedule with saved input values.</p>
    {#if workflows.length}
@@ -102,5 +111,6 @@
 .package-issues{padding-left:18px;max-height:220px;overflow:auto}.package-issues ul{padding-left:16px}.package-issues li{margin:5px 0}
 .opacity{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;margin-top:8px;color:var(--text-2);font-size:12px}.opacity input{grid-column:1/-1;width:100%;accent-color:var(--accent)}
 .schedule-field{display:grid;gap:5px;margin:8px 0;color:var(--text-2);font-size:12px}.schedule-field select,.schedule-row input{height:28px;padding:0 7px;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text);font:inherit}.schedule-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}.schedule-row label{display:grid;gap:5px;color:var(--text-2);font-size:12px}.schedule-add{margin-top:8px}.schedule-existing{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--border)}.schedule-existing span{display:grid;gap:4px}.schedule-existing small{color:var(--text-3);font-size:11px}
+.env-list{display:grid;gap:6px;margin:14px 0}.env-item{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;padding:8px 10px;border:1px solid var(--border);border-radius:5px;background:var(--surface)}.env-secret{color:var(--text-3);letter-spacing:.12em}.env-form{display:grid;gap:10px;margin-top:18px}.env-form label{display:grid;gap:5px;color:var(--text-2);font-size:12px}.env-form input{height:30px;padding:0 8px;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text);font:inherit}
 @media(max-width:620px){.pop{width:calc(100vw - 20px);height:calc(100vh - 20px)}.modal-body{grid-template-columns:145px 1fr}.sections{padding:7px}.sections button{padding:8px}.settings-content{padding:14px}.schedule-row{grid-template-columns:1fr}}
 </style>

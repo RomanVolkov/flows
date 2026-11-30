@@ -117,6 +117,13 @@ func (a *App) Request(action, payload string) (string, error) {
 		payload = ""
 	case "saveSettings":
 		method, path = http.MethodPatch, "/v1/settings"
+	case "environment":
+		path = "/v1/environment"
+	case "saveEnvironment":
+		method, path = http.MethodPut, "/v1/environment"
+	case "deleteEnvironment":
+		method, path = http.MethodDelete, "/v1/environment/"+url.PathEscape(payload)
+		payload = ""
 	case "answerQuestion":
 		var answer struct {
 			ID     string `json:"id"`

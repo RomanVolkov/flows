@@ -16,6 +16,7 @@ import (
 
 	"github.com/romanvolkov/flows/internal/builtin"
 	"github.com/romanvolkov/flows/internal/engine"
+	"github.com/romanvolkov/flows/internal/envvars"
 	"github.com/romanvolkov/flows/internal/paths"
 	"github.com/romanvolkov/flows/internal/schedule"
 	"github.com/romanvolkov/flows/internal/store"
@@ -32,6 +33,9 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	defer lock.Close()
 	if err := home.Init(); err != nil {
 		return err
+	}
+	if err := envvars.Load(filepath.Join(home.State, "environment-vars.json")); err != nil {
+		return fmt.Errorf("load stored environment variables: %w", err)
 	}
 
 	state, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
@@ -145,7 +149,7 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 1 MiB")
 			return
 		}
-		if r.ContentLength != 0 && r.URL.Path != "/v1/runs" && r.URL.Path != "/v1/workflows/run" && r.URL.Path != "/v1/workflows/result" && (r.URL.Path != "/v1/schedules" && r.URL.Path != "/v1/schedules/put") && !strings.HasPrefix(r.URL.Path, "/v1/library/") && !strings.HasPrefix(r.URL.Path, "/v1/settings") && !strings.HasPrefix(r.URL.Path, "/v1/questions/") {
+		if r.ContentLength != 0 && r.URL.Path != "/v1/runs" && r.URL.Path != "/v1/workflows/run" && r.URL.Path != "/v1/workflows/result" && r.URL.Path != "/v1/environment" && (r.URL.Path != "/v1/schedules" && r.URL.Path != "/v1/schedules/put") && !strings.HasPrefix(r.URL.Path, "/v1/library/") && !strings.HasPrefix(r.URL.Path, "/v1/settings") && !strings.HasPrefix(r.URL.Path, "/v1/questions/") {
 			body := http.MaxBytesReader(w, r.Body, MaxBodyBytes)
 			n, err := io.Copy(io.Discard, body)
 			var tooLarge *http.MaxBytesError
@@ -193,6 +197,8 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			workflows.serveSchedules(w, r)
 		case "/v1/library":
 			handleLibrary(w, r, home, libraryWorker)
+		case "/v1/environment", "/v1/environment/":
+			environmentVariables(w, r, filepath.Join(home.State, "environment-vars.json"))
 		case "/v1/settings", "/v1/settings/validate":
 			SettingsHandler(home)(w, r)
 			if r.URL.Path == "/v1/settings" && r.Method == http.MethodPatch {
@@ -212,6 +218,10 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 		case "/v1/sessions":
 			handleSessions(w, r, sessions)
 		default:
+			if strings.HasPrefix(r.URL.Path, "/v1/environment/") {
+				environmentVariables(w, r, filepath.Join(home.State, "environment-vars.json"))
+				return
+			}
 			if strings.HasPrefix(r.URL.Path, "/v1/schedules/") {
 				workflows.serveSchedules(w, r)
 				return

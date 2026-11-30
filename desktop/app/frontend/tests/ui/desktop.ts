@@ -51,6 +51,10 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
     usage: { requests: 0, uncached_input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
     library: { entries: [] },
     schedules: [],
+    environment: { names: [] },
+    preview: { frame: btoa(JSON.stringify({ full: true, title: 'Saved failure output', cols: 20, rows: 4,
+      fg: 0xffffff, bg: 0x101019, cursor: { x: 0, y: 0, visible: false, style: 'block' },
+      lines: [{ y: 0, cells: [{ t: 'failure details' }] }] })) },
     workflows: { preparing: false, workflows: [
       { id: 'external-review', version: '1.0.0', digest: 'first-revision', path: '/workflow', origin: 'user',
         form: { fields: [{ name: 'limit', type: 'integer', required: true }, { name: 'drafts', type: 'boolean', required: true }] } },
@@ -68,7 +72,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
   const streams = new Map<string, ReturnType<typeof frame>[]>()
   const readers = new Map<string, () => void>()
   const app: Record<string, unknown> = {
-    async Version() { return '1.1.5' },
+    async Version() { return '1.1.7' },
     Follow() { emit('flows:snapshot', initial) },
     async Request(action: string, payload: string) {
       calls.push({ action, args: [payload] })

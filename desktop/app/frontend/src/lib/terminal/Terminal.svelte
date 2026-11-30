@@ -6,6 +6,7 @@
   import { altPages, mouseWheel, wheelRows } from './scroll'
   import { contains, selectedText, type Selection } from './selection'
   import { monoStack, theme } from '../theme'
+  import { request } from '../workspace'
 
   interface NativeEvent {
     type: string
@@ -17,7 +18,7 @@
     is_owner?: boolean
   }
 
-  let { sessionId, title, agent = '', onclose }: { sessionId: string; title: string; agent?: string; onclose: () => void } = $props()
+  let { sessionId, title, agent = '', history = false, onclose }: { sessionId: string; title: string; agent?: string; history?: boolean; onclose: () => void } = $props()
 
   let box: HTMLDivElement
   let canvas: HTMLCanvasElement
@@ -105,6 +106,22 @@
     api = window.go.main.App
     let stopped = false
     let unsubscribe: (() => void) | undefined
+
+    if (history) {
+      status = 'Loading saved output…'
+      void request<{frame?: string; screen?: string}>('preview', sessionId).then(result => {
+        if (stopped) return
+        if (result.screen) {
+          const bytes = Uint8Array.from(atob(result.screen), c => c.charCodeAt(0))
+          output = new TextDecoder().decode(bytes).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        } else if (result.frame) {
+          const bytes = Uint8Array.from(atob(result.frame), c => c.charCodeAt(0))
+          screen = applyFrame(blank(), JSON.parse(new TextDecoder().decode(bytes)))
+        }
+        status = 'Saved output · read only'
+      }).catch((e: unknown) => { if (!stopped) status = String(e) })
+      return () => { stopped = true; unsubscribe?.() }
+    }
 
     async function connectNative(): Promise<boolean> {
       if (typeof api.OpenNativeTerminal !== 'function') return false
@@ -234,6 +251,11 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    if (history) {
+      if (e.metaKey && e.key === 'w') { e.preventDefault(); onclose() }
+      else e.preventDefault()
+      return
+    }
     if (mode === 'native') {
       if (e.metaKey && e.key === 'w') {
         e.preventDefault()
