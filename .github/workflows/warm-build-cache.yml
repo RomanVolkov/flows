@@ -1,0 +1,52 @@
+name: Warm build caches
+on:
+  push:
+    branches: [main]
+    paths:
+      - build/toolchain.lock
+      - scripts/native-deps.sh
+      - scripts/font-family.swift
+      - desktop/assets/fonts/OFL.txt
+      - desktop/app/frontend/package.json
+      - desktop/app/frontend/package-lock.json
+      - .github/workflows/warm-build-cache.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  warm:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/app/frontend/package-lock.json
+      - name: Select pinned SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          source build/toolchain.lock
+          for developer in /Applications/Xcode*.app/Contents/Developer; do
+            if [[ "$(DEVELOPER_DIR="$developer" xcrun --sdk macosx --show-sdk-version)" == "$MACOS_SDK_VERSION" ]]; then
+              echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo "macOS SDK $MACOS_SDK_VERSION is required" >&2
+          exit 1
+      - uses: actions/cache@v4
+        with:
+          path: .deps
+          key: flows-native-${{ runner.arch }}-${{ hashFiles('build/toolchain.lock','scripts/native-deps.sh','scripts/font-family.swift','desktop/assets/fonts/OFL.txt') }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: flows-playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/app/frontend/package-lock.json') }}
+      - name: Build native dependencies
+        run: make deps
+      - name: Install frontend dependencies and WebKit
+        run: |
+          npm --prefix desktop/app/frontend ci --no-audit --no-fund
+          desktop/app/frontend/node_modules/.bin/playwright install webkit
