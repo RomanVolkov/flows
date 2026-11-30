@@ -132,6 +132,15 @@ static int gRunStatus = 0;
             }
             NSString *input = [NSString stringWithFormat:@"typed-雪-%@\n", phase];
             [view insertText:input replacementRange:unset];
+            const unsigned short arrowCodes[] = {126, 125, 123, 124};
+            const unichar arrowChars[] = {0xF700, 0xF701, 0xF702, 0xF703};
+            for (NSUInteger i = 0; i < 4; i++) {
+                NSString *arrow = [NSString stringWithCharacters:&arrowChars[i] length:1];
+                NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                    location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
+                    characters:arrow charactersIgnoringModifiers:arrow isARepeat:NO keyCode:0];
+                [view keyDown:event];
+            }
             NSEvent *interrupt = [NSEvent keyEventWithType:NSEventTypeKeyDown
                 location:NSZeroPoint modifierFlags:NSEventModifierFlagControl
                 timestamp:0 windowNumber:window.windowNumber context:nil
@@ -143,7 +152,7 @@ static int gRunStatus = 0;
             ghostty_surface_mouse_button(view.surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE);
         }
         BOOL inputComplete = sent;
-        for (NSString *item in @[@"input", @"control", @"paste", @"mouse"]) {
+        for (NSString *item in @[@"input", @"arrows", @"control", @"paste", @"mouse"]) {
             inputComplete &= [text containsString:[NSString stringWithFormat:@"%@-ok-%@", item, phase]];
         }
         if (inputComplete && !resized) {

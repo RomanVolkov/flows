@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type Status string
@@ -181,6 +182,31 @@ func scanNode(row scanner) (Node, error) {
 
 func (s *Store) Node(ctx context.Context, id string) (Node, error) {
 	return readNode(ctx, s.db, id)
+}
+
+func (s *Store) RenameNode(ctx context.Context, id, name string) (Node, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 80 {
+		return Node{}, errors.New("node name must contain 1 to 80 characters")
+	}
+	var node Node
+	err := s.write(ctx, func(tx *writeTx) error {
+		var err error
+		node, err = readNode(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		node.Name = name
+		node.UpdatedAt = tx.now
+		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET name=?, updated_at=? WHERE id=?", name, tx.now, id); err != nil {
+			return err
+		}
+		if err := tx.advanceGraph(ctx, node.RunID); err != nil {
+			return err
+		}
+		return tx.event(ctx, node.RunID, &node.ID, node.AttemptID, "node_renamed", node)
+	})
+	return node, err
 }
 
 func (s *Store) StartAttempt(ctx context.Context, nodeID string) (Attempt, error) {

@@ -76,6 +76,7 @@ typed = False
 control = False
 pasted = False
 clicked = False
+arrows = False
 resize_count = 0
 
 
@@ -90,6 +91,8 @@ def redraw():
         send(f"\x1b[4;1Hpaste-ok-{phase}")
     if clicked:
         send(f"\x1b[5;1Hmouse-ok-{phase}")
+    if arrows:
+        send(f"\x1b[8;1Harrows-ok-{phase}")
     if phase is not None and resize_count:
         rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
         send(f"\x1b[6;1Hresize-ok-{phase} {cols}x{rows}")
@@ -121,12 +124,13 @@ while True:
     if match:
         phase = match[1].decode()
         typed = True
-        control = pasted = clicked = False
+        control = pasted = clicked = arrows = False
         resize_count = 0
         del history[:match.end()]
     control |= b"\x03" in history
     pasted |= b"\x1b[200~paste\x1b[201~" in history
     clicked |= bool(re.search(rb"\x1b\[<0;\d+;\d+M", history))
-    if control and pasted and clicked:
+    arrows |= all(seq in history for seq in (b"\x1b[A", b"\x1b[B", b"\x1b[D", b"\x1b[C"))
+    if control and pasted and clicked and arrows:
         history.clear()
     redraw()

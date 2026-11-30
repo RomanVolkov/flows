@@ -48,6 +48,31 @@ func TestSnapshotAndReplayShareCommitBoundary(t *testing.T) {
 	}
 }
 
+func TestRenameNodeUpdatesGraphAndEmitsEvent(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	node := addReady(t, s)
+	before, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := s.RenameNode(ctx, node.ID, "Review payment retry logic")
+	if err != nil || renamed.Name != "Review payment retry logic" {
+		t.Fatalf("renamed node = %+v, err = %v", renamed, err)
+	}
+	after, err := s.Snapshot(ctx)
+	if err != nil || after.Runs[0].GraphRevision != before.Runs[0].GraphRevision+1 || after.Nodes[0].Name != renamed.Name {
+		t.Fatalf("updated snapshot = %+v, err = %v", after, err)
+	}
+	events, err := s.Replay(ctx, before.Cursor)
+	if err != nil || len(events) != 1 || events[0].Kind != "node_renamed" {
+		t.Fatalf("rename events = %+v, err = %v", events, err)
+	}
+	if _, err := s.RenameNode(ctx, node.ID, " "); err == nil {
+		t.Fatal("expected blank node name to be rejected")
+	}
+}
+
 func TestConcurrentSnapshotsStayConsistent(t *testing.T) {
 	s := openTest(t)
 	ctx, cancel := context.WithCancel(t.Context())

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/romanvolkov/flows/internal/client"
+	"github.com/romanvolkov/flows/internal/command"
 	"github.com/romanvolkov/flows/internal/host"
 	"github.com/romanvolkov/flows/internal/localapi"
 	"github.com/romanvolkov/flows/internal/paths"
@@ -45,6 +46,8 @@ type App struct {
 	unfollow        context.CancelFunc
 	followID        uint64
 }
+
+func (a *App) Version() string { return command.Version }
 
 type workspaceState struct {
 	Workspace store.Workspace           `json:"workspace"`
@@ -109,6 +112,9 @@ func (a *App) Request(action, payload string) (string, error) {
 	case "resumeNode":
 		method, path = http.MethodPost, "/v1/nodes/"+url.PathEscape(payload)+"/resume"
 		payload = ""
+	case "autoRenameNode":
+		method, path = http.MethodPost, "/v1/nodes/"+url.PathEscape(payload)+"/auto-rename"
+		payload = ""
 	case "saveSettings":
 		method, path = http.MethodPatch, "/v1/settings"
 	case "answerQuestion":
@@ -147,7 +153,11 @@ func (a *App) Request(action, payload string) (string, error) {
 	default:
 		return "", errors.New("unknown workspace action")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	timeout := 12 * time.Second
+	if action == "autoRenameNode" {
+		timeout = 55 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c, err := client.Connect(ctx, a.home, client.StartInstalled)
 	if err != nil {

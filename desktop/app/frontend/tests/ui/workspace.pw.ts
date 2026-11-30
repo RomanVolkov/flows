@@ -88,6 +88,16 @@ test('selects a canvas node, opens its terminal, sends input and detaches', asyn
   await expect(page.locator('footer')).toContainText('0 nodes')
 })
 
+test('requests a harness generated node title from the inspector', async ({ page, launch }) => {
+  await launch(running)
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('heading', { name: 'Review changes' })).toBeVisible()
+  await page.getByRole('button', { name: 'Auto rename with harness' }).click()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls)).toContainEqual({
+    action: 'autoRenameNode', args: ['node-1'],
+  })
+})
+
 test('uses the native terminal bridge without opening a duplicate canvas attach', async ({ page, launch }) => {
   await launch(running, { native: true })
   await page.keyboard.press('ArrowRight')
@@ -239,6 +249,7 @@ test('keeps Settings section labels apart and closes with Cmd+W', async ({ page,
   await launch()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await expect(dialog.getByText('Version 1.1.5')).toBeVisible()
   const navigation = dialog.getByRole('navigation', { name: 'Settings sections' })
   const scheduled = navigation.getByRole('button', { name: /Scheduled workflows/ })
   const title = scheduled.locator('strong')

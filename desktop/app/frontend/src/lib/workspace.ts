@@ -1,6 +1,6 @@
 import { fromSnapshot, type Kind, type State } from './graph'
 declare global {
-  interface Window {runtime:{EventsOn(event:string,callback:(data:any)=>void):()=>void};go:{main:{App:{Follow():void;OpenPreview(attempt:string):Promise<string>;Attach(attempt:string):Promise<string>;AttachScreen(attempt:string):Promise<string>;ReadTerminal(id:string):Promise<string>;StreamTerminal(id:string):Promise<void>;
+  interface Window {runtime:{EventsOn(event:string,callback:(data:any)=>void):()=>void};go:{main:{App:{Version?():Promise<string>;Follow():void;OpenPreview(attempt:string):Promise<string>;Attach(attempt:string):Promise<string>;AttachScreen(attempt:string):Promise<string>;ReadTerminal(id:string):Promise<string>;StreamTerminal(id:string):Promise<void>;
     OpenNativeTerminal?(attempt:string,x:number,y:number,width:number,height:number,fontSize:number):Promise<string>;
     SetNativeTerminalBounds?(id:string,x:number,y:number,width:number,height:number):Promise<void>;
     FocusNativeTerminal?(id:string):Promise<void>;

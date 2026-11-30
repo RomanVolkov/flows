@@ -221,7 +221,7 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 				return
 			}
 			if nodeID, ok := strings.CutPrefix(r.URL.Path, "/v1/nodes/"); ok {
-				for _, action := range []string{"stop", "remove", "resume"} {
+				for _, action := range []string{"stop", "remove", "resume", "auto-rename"} {
 					if id, matched := strings.CutSuffix(nodeID, "/"+action); matched && id != "" {
 						if action == "stop" {
 							if r.Method == http.MethodPost && workflows.cancelNode(id) {
@@ -231,8 +231,10 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 							}
 						} else if action == "remove" {
 							handleNodeRemove(w, r, state, sessions, id)
-						} else {
+						} else if action == "resume" {
 							handleNodeResume(w, r, runs, id)
+						} else {
+							handleNodeAutoRename(w, r, runs, id)
 						}
 						return
 					}

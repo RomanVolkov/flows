@@ -2,6 +2,7 @@
 set -eu
 
 VERSION="${VERSION:-dev}"
+export VERSION
 ARCH="${ARCH:-$(uname -m)}"
 OUT_DIR="${OUT_DIR:-build/dist}"
 APP_DIR="${OUT_DIR}/Flows.app"

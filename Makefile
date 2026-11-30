@@ -33,7 +33,7 @@ $(FRONTEND)/node_modules/.package-lock.json: $(FRONTEND)/package-lock.json $(FRO
 
 desktop: desktop-fonts libghostty $(FRONTEND)/node_modules/.package-lock.json
 	@npm --prefix $(FRONTEND) run build
-	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_SURFACE_ARCHIVE)" -framework AppKit -framework Carbon -framework CoreText -framework IOSurface -framework Metal -framework QuartzCore -framework UniformTypeIdentifiers -lc++' $(GO) build -tags 'desktop production' -trimpath -o "$(BIN)/Flows-desktop" ./desktop/app
+	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_SURFACE_ARCHIVE)" -framework AppKit -framework Carbon -framework CoreText -framework IOSurface -framework Metal -framework QuartzCore -framework UniformTypeIdentifiers -lc++' $(GO) build -tags 'desktop production' -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/Flows-desktop" ./desktop/app
 
 .PHONY: package-daemon
 package-daemon: libghostty

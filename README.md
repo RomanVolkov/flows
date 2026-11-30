@@ -31,12 +31,12 @@ Flows runs on Apple Silicon Macs with macOS 14 or later.
 
 ```sh
 brew tap romanvolkov/flows https://github.com/RomanVolkov/flows.git
-brew install --cask romanvolkov/flows/flows
+brew install --cask flows
 ```
 
 You can also download the Apple Silicon installer from the [latest GitHub release](https://github.com/RomanVolkov/flows/releases/latest).
 Install Go first if you use the installer directly. Flows uses it to build the bundled tools from source.
-If you installed through Homebrew, update with `brew upgrade --cask romanvolkov/flows/flows`.
+If you installed through Homebrew, update with `brew update && brew upgrade --cask flows`.
 
 ## Start your first session or workflow
 

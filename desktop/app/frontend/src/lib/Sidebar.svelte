@@ -20,6 +20,7 @@
   try{await request('stopNode',selected)}catch(e){error=String(e)}finally{busy=false}
  }
  async function resume(){busy=true;error='';try{await request('resumeNode',selected)}catch(e){error=String(e)}finally{busy=false}}
+ async function autoRename(){if(busy)return;busy=true;error='';try{await request('autoRenameNode',selected);window.go.main.App.Follow()}catch(e){error=String(e)}finally{busy=false}}
  async function answerQuestion(value:string){
   if(!question||busy||!value.trim())return
   const id=question.id
@@ -43,7 +44,7 @@
  $effect(()=>{const id=selected;let gone=false;totals=undefined;fetchTotals('',id).then(t=>{if(!gone)totals=t},e=>{if(!gone)error=String(e)});return()=>{gone=true}})
 </script>
 <aside>{#if node}
- <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2></header>
+ <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2>{#if node.kind==='session'&&sessions.some(s=>s.attempt)}<button class="quiet rename" aria-label="Auto rename with harness" title="Auto rename with harness" disabled={busy} onclick={autoRename}>✦</button>{/if}</header>
  <p class="state mono">{node.state}{node.label?` · ${node.label}`:''}</p>
  <dl><dt class="label">kind</dt><dd class="mono">{node.kind}</dd>{#if node.flow}<dt class="label">workflow</dt><dd class="mono" use:copy>{node.flow}</dd>{/if}<dt class="label">id</dt><dd class="mono" use:copy>{node.id}</dd></dl>
  {#if node.detail}<pre class="block">{node.detail}</pre>{/if}
@@ -83,7 +84,7 @@
  .question p{white-space:pre-wrap;margin:0}.question-actions{display:flex;flex-wrap:wrap;gap:5px}.question-actions input{min-width:0;flex:1}
 
  aside{width:440px;flex:none;margin:8px 8px 8px 0;padding:14px;overflow:auto;background:var(--elevated);border:1px solid var(--border-subtle);border-radius:var(--radius);font-size:13px}
- header{display:flex;align-items:center;gap:10px}h2{flex:1;font:600 15px var(--sans);overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;flex:none}
+ header{display:flex;align-items:center;gap:10px}h2{flex:1;font:600 15px var(--sans);overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;flex:none}.rename{width:28px;height:28px;flex:none;padding:0;justify-content:center;color:var(--text-3);font-size:16px}.rename:hover{color:var(--accent)}
  .state{margin:4px 0 0 18px;color:var(--text-2);font-size:12px}dl{display:grid;grid-template-columns:3.5rem 1fr;gap:4px 10px;margin:14px 0;align-items:baseline}dd{overflow-wrap:anywhere;color:var(--text-2);font-size:12px}
  h3{margin:18px 0 6px}.block{white-space:pre-wrap;background:var(--surface);border:1px solid var(--border-subtle);padding:8px 10px;border-radius:var(--radius);font:12px/1.5 var(--mono);color:var(--text-2)}
  .edge{color:var(--text-3);font-size:12px;margin:4px 0}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.error{color:var(--danger);font-size:12px}.hint{margin-top:8px}

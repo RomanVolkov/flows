@@ -65,7 +65,7 @@ export function paint(ctx: CanvasRenderingContext2D, s: Screen, m: Metrics, focu
       if (f !== font) ctx.font = font = f // parsing a font is dear: a screen has thousands of cells
       ctx.globalAlpha = a & ATTR.faint ? 0.6 : 1
       ctx.fillStyle = fg
-      ctx.fillText(c.t, x * m.w, y * m.h + m.h / 2)
+      ctx.fillText(c.t, edge(x), y * m.h + m.h / 2)
       if (a & ATTR.underline) ctx.fillRect(edge(x), y * m.h + m.h - 2, edge(x + span) - edge(x), 1)
       if (a & ATTR.strike) ctx.fillRect(edge(x), y * m.h + m.h / 2, edge(x + span) - edge(x), 1)
       ctx.globalAlpha = 1

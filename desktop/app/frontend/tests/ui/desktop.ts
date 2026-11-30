@@ -56,6 +56,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
         form: { fields: [{ name: 'limit', type: 'integer', required: true }, { name: 'drafts', type: 'boolean', required: true }] } },
     ] },
     runWorkflow: { node_id: 'node-1', run_id: 'run-1', status: 'ready' },
+    autoRenameNode: { id: 'node-1', name: 'Review payment retry logic' },
     newSession: { node_id: 'node-1' },
   }
   function frame(kind: number, payload: unknown) {
@@ -67,6 +68,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
   const streams = new Map<string, ReturnType<typeof frame>[]>()
   const readers = new Map<string, () => void>()
   const app: Record<string, unknown> = {
+    async Version() { return '1.1.5' },
     Follow() { emit('flows:snapshot', initial) },
     async Request(action: string, payload: string) {
       calls.push({ action, args: [payload] })

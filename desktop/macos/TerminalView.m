@@ -1,4 +1,5 @@
 #import "TerminalView.h"
+#import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
 #include <mach/mach_time.h>
@@ -38,6 +39,18 @@ static ghostty_input_mods_e inputMods(NSEvent *event) {
     if (flags & NSEventModifierFlagCommand) mods |= GHOSTTY_MODS_SUPER;
     if (flags & NSEventModifierFlagCapsLock) mods |= GHOSTTY_MODS_CAPS;
     return (ghostty_input_mods_e)mods;
+}
+
+static uint16_t normalizedKeyCode(NSEvent *event) {
+    NSString *key = event.charactersIgnoringModifiers;
+    if (key.length == 0) return event.keyCode;
+    switch ([key characterAtIndex:0]) {
+        case NSUpArrowFunctionKey: return kVK_UpArrow;
+        case NSDownArrowFunctionKey: return kVK_DownArrow;
+        case NSLeftArrowFunctionKey: return kVK_LeftArrow;
+        case NSRightArrowFunctionKey: return kVK_RightArrow;
+        default: return event.keyCode;
+    }
 }
 
 static ghostty_input_scroll_mods_t scrollMods(NSEvent *event) {
@@ -767,7 +780,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
         .action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS,
         .mods = inputMods(event),
         .consumed_mods = inputMods(event) & ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SUPER),
-        .keycode = event.keyCode,
+        .keycode = normalizedKeyCode(event),
         .text = text.UTF8String,
         .unshifted_codepoint = unshifted.length > 0 ? [unshifted characterAtIndex:0] : 0,
     };
@@ -779,7 +792,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     ghostty_input_key_s key = {
         .action = GHOSTTY_ACTION_RELEASE,
         .mods = inputMods(event),
-        .keycode = event.keyCode,
+        .keycode = normalizedKeyCode(event),
     };
     ghostty_surface_key(self.surface, key);
 }
