@@ -1,5 +1,4 @@
 #import "TerminalView.h"
-#import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
 #include <mach/mach_time.h>
@@ -41,16 +40,11 @@ static ghostty_input_mods_e inputMods(NSEvent *event) {
     return (ghostty_input_mods_e)mods;
 }
 
-static uint16_t normalizedKeyCode(NSEvent *event) {
+static BOOL isFunctionKey(NSEvent *event) {
     NSString *key = event.charactersIgnoringModifiers;
-    if (key.length == 0) return event.keyCode;
-    switch ([key characterAtIndex:0]) {
-        case NSUpArrowFunctionKey: return kVK_UpArrow;
-        case NSDownArrowFunctionKey: return kVK_DownArrow;
-        case NSLeftArrowFunctionKey: return kVK_LeftArrow;
-        case NSRightArrowFunctionKey: return kVK_RightArrow;
-        default: return event.keyCode;
-    }
+    if (key.length == 0) return NO;
+    unichar character = [key characterAtIndex:0];
+    return character >= 0xF700 && character <= 0xF8FF;
 }
 
 static ghostty_input_scroll_mods_t scrollMods(NSEvent *event) {
@@ -757,7 +751,8 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
         return;
     }
     NSString *text = event.characters;
-    BOOL hardwareInput = (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand)) != 0;
+    BOOL functionKey = isFunctionKey(event);
+    BOOL hardwareInput = functionKey || (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand)) != 0;
     if (!hardwareInput) {
         BOOL wasComposing = self.hasMarkedText;
         self.interpreting = YES;
@@ -775,12 +770,13 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     if (text.length == 1 && [[NSCharacterSet controlCharacterSet] characterIsMember:[text characterAtIndex:0]]) {
         text = nil;
     }
-    NSString *unshifted = [event charactersByApplyingModifiers:0] ?: event.charactersIgnoringModifiers;
+    if (functionKey) text = nil;
+    NSString *unshifted = functionKey ? @"" : ([event charactersByApplyingModifiers:0] ?: event.charactersIgnoringModifiers);
     ghostty_input_key_s key = {
         .action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS,
         .mods = inputMods(event),
         .consumed_mods = inputMods(event) & ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SUPER),
-        .keycode = normalizedKeyCode(event),
+        .keycode = event.keyCode,
         .text = text.UTF8String,
         .unshifted_codepoint = unshifted.length > 0 ? [unshifted characterAtIndex:0] : 0,
     };
@@ -792,7 +788,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     ghostty_input_key_s key = {
         .action = GHOSTTY_ACTION_RELEASE,
         .mods = inputMods(event),
-        .keycode = normalizedKeyCode(event),
+        .keycode = event.keyCode,
     };
     ghostty_surface_key(self.surface, key);
 }

@@ -138,7 +138,7 @@ static int gRunStatus = 0;
                 NSString *arrow = [NSString stringWithCharacters:&arrowChars[i] length:1];
                 NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
                     location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
-                    characters:arrow charactersIgnoringModifiers:arrow isARepeat:NO keyCode:0];
+                    characters:arrow charactersIgnoringModifiers:arrow isARepeat:NO keyCode:arrowCodes[i]];
                 [view keyDown:event];
             }
             NSEvent *interrupt = [NSEvent keyEventWithType:NSEventTypeKeyDown
