@@ -27,7 +27,7 @@ This milestone preserves host processes and session access through daemon restar
 - **testing approach**: Regular (implementation followed by unit, process-level integration, and release packaging tests)
 - Complete each task fully before moving to the next.
 - Make small, focused changes and preserve existing session IDs, node/attempt IDs, attach protocol behavior, and local API contracts.
-- Keep launch specifications private and short-lived. Do not copy secrets into durable host records; use a one-shot launch handoff and remove temporary specifications after the host has loaded them.
+- Keep launch specifications private and short-lived. Pass them to the child over a one-shot stdin pipe; do not write session credentials to disk or copy them into durable host records.
 - Workflow DAG resumption after daemon restart is out of scope. Preserve the running session and expose the workflow's interrupted state clearly.
 - Update this plan if implementation reveals a protocol or recovery constraint that changes the scope.
 
@@ -66,12 +66,12 @@ This milestone preserves host processes and session access through daemon restar
 - Modify: `internal/host/host.go`, `internal/host/stream.go`
 - Create: `internal/host/process.go`, `internal/host/process_test.go`
 
-- [ ] Add a versioned, private launch specification for `flows-host` containing only the session configuration required to start a PTY host.
-- [ ] Add a serve mode to `flows-host` that loads the one-shot specification, starts the existing host implementation, owns its lifetime, and persists exit state before exiting.
-- [ ] Expose the host controls currently called in-process by `RunManager` (stop/interrupt, checkout readiness, preview and screen frame, and completion state) over a private Unix-socket API; retain the existing terminal attach protocol.
-- [ ] Ensure temporary launch data is mode `0600`, removed after load, and excluded from durable records and diagnostic output; reject unsupported protocol versions explicitly.
-- [ ] Write unit tests for valid/invalid launch specs, permissions/cleanup, control protocol success, and host startup failure.
-- [ ] Run `go test ./internal/host/...` before Task 2.
+- [x] Add a versioned launch specification for `flows-host` containing only the session configuration required to start a PTY host; deliver it over a private stdin pipe rather than persisting secrets to disk.
+- [x] Add a serve mode to `flows-host` that loads the one-shot specification, starts the existing host implementation, owns its lifetime, and persists exit state before exiting.
+- [x] Expose the host controls currently called in-process by `RunManager` (stop/interrupt, checkout readiness, preview and screen frame, and completion state) over a private Unix-socket API; retain the existing terminal attach protocol.
+- [x] Ensure launch data is only delivered through the child pipe, excluded from durable records and diagnostic output, and rejected when its protocol version is unsupported.
+- [x] Write unit tests for valid/invalid launch specs, socket permissions/cleanup, control protocol success, and host startup failure.
+- [x] Run `go test ./internal/host/... ./cmd/flows-host/...` - passed before Task 2.
 
 ### Task 2: Launch and control hosts as detached processes
 
@@ -132,7 +132,7 @@ This milestone preserves host processes and session access through daemon restar
 
 ## Technical Details
 
-- Keep host sockets and launch specs under the user's Flows runtime/state directories with restrictive permissions.
+- Keep host sockets and durable host records under the user's Flows runtime/state directories with restrictive permissions. Pass launch specifications through a private one-shot pipe rather than writing credentials to disk.
 - The host record remains the durable identity source (`HostID`, session and attempt IDs, PID/PGID birth identity, socket path, stream sequence, status, and exit receipt).
 - The daemon must not hold an OS process wait channel as the only completion source. The host writes durable completion state independently; daemon watchers are advisory and can be reconnected after restart.
 - Starting a new workflow or node from a live session continues through the normal Flows CLI/local API. A brief daemon restart may cause a request to wait/retry, but does not create another store or workspace.

@@ -134,6 +134,9 @@ func decodeWinsize(payload []byte) (pty.Winsize, error) {
 
 func (h *Host) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.ServeProcessAPI(w, r) {
+			return
+		}
 		prefix := "/v1/sessions/" + h.cfg.SessionID
 		preview := r.URL.Path == prefix+"/preview"
 		if !preview && r.URL.Path != prefix+"/attach" {

@@ -38,6 +38,7 @@ func run(args []string) int {
 
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	specStdin := fs.Bool("spec-stdin", false, "read a versioned host launch specification from stdin")
 	sessionID := fs.String("session", "", "session ID")
 	attemptID := fs.String("attempt", "", "attempt ID")
 	socketPath := fs.String("socket", "", "unix socket path")
@@ -50,6 +51,16 @@ func runServe(args []string) error {
 		return err
 	}
 	rest := fs.Args()
+	if *specStdin {
+		if len(rest) != 0 {
+			return fmt.Errorf("serve --spec-stdin does not accept a command")
+		}
+		cfg, err := host.DecodeProcessSpec(os.Stdin)
+		if err != nil {
+			return err
+		}
+		return runHost(cfg)
+	}
 	if len(rest) == 0 {
 		return fmt.Errorf("serve requires a command after flags")
 	}
@@ -74,6 +85,21 @@ func runServe(args []string) error {
 	}
 	defer h.Close()
 
+	rec := h.Wait()
+	if rec.ExitCode != nil && *rec.ExitCode != 0 {
+		return fmt.Errorf("session exited with code %d", *rec.ExitCode)
+	}
+	return nil
+}
+
+func runHost(cfg host.Config) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	h, err := host.Start(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
 	rec := h.Wait()
 	if rec.ExitCode != nil && *rec.ExitCode != 0 {
 		return fmt.Errorf("session exited with code %d", *rec.ExitCode)
