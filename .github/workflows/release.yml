@@ -11,16 +11,16 @@ jobs:
   package:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/app/frontend/package-lock.json
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ms-playwright
           key: flows-playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/app/frontend/package-lock.json') }}
@@ -39,7 +39,7 @@ jobs:
           done
           echo "macOS SDK $MACOS_SDK_VERSION is required" >&2
           exit 1
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: .deps
           key: flows-native-${{ runner.arch }}-${{ hashFiles('build/toolchain.lock','scripts/native-deps.sh','scripts/font-family.swift','desktop/assets/fonts/OFL.txt') }}
@@ -57,7 +57,7 @@ jobs:
           "$HOME/.local/bin/flows" status
           "$HOME/.local/bin/flows" version | grep -F "$VERSION"
           codesign --verify --deep --strict "$HOME/Applications/Flows.app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: installer
           path: build/dist/*.pkg*
@@ -67,10 +67,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.repository.default_branch }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: installer
           path: release
