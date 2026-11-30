@@ -8,6 +8,7 @@
  import NewSession from './lib/NewSession.svelte'
  import Spend from './lib/Spend.svelte'
  import Settings from './lib/Settings.svelte'
+ import Shortcuts from './lib/Shortcuts.svelte'
  import Terminal from './lib/terminal/Terminal.svelte'
  import {request,graphOf,type Workspace,type LiveSession} from './lib/workspace'
  import {configureTerminal} from './lib/theme'
@@ -15,7 +16,7 @@
  let sessions=$state<LiveSession[]>([])
  let graph=$derived(graphOf(snapshot,sessions)), selection=$state<string[]>([])
  let selected=$derived(selection.length===1?selection[0]:undefined)
- let term=$state<{id:string;title:string;agent:string}>(),creating=$state(false),settingsOpen=$state(false),error=$state('')
+ let term=$state<{id:string;title:string;agent:string}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
  let attention = $state(new Set<string>())
  function receive(state: {workspace:Workspace;sessions:LiveSession[]}) {
    const previous = new Map((snapshot.nodes ?? []).map(n => [n.id,n.status]))
@@ -43,6 +44,13 @@
    if (live?.attempt) term = {id:live.attempt, title:graph.nodes.get(id)?.title ?? id, agent:live.agent}
  }
  function shortcut(e:KeyboardEvent) {
+   const target=e.target instanceof HTMLElement?e.target:undefined
+   if (e.defaultPrevented || target?.closest('input, textarea, select, [contenteditable="true"]')) return
+   if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === '?' || (e.key === '/' && e.shiftKey)) && !term && !creating && !removing && !document.querySelector('[role="dialog"], dialog[open]')) {
+     e.preventDefault()
+     shortcutsOpen = true
+     return
+   }
    if (!e.metaKey || e.defaultPrevented || term || creating || removing || document.querySelector('[role="dialog"], dialog[open]')) return
    if (e.key === '.') settingsOpen = true
    else if (e.key.toLowerCase() === 'n') creating = true
@@ -55,21 +63,22 @@
  function focus(el:HTMLElement){el.focus()}
  onMount(()=>{request<{terminal:{font_family:string;font_size:number;opacity:number;blur:boolean}}>('settings').then(s=>configureTerminal(s.terminal)).catch(()=>{});const offSnapshot=window.runtime.EventsOn('flows:snapshot',receive);const offConnection=window.runtime.EventsOn('flows:connection',(state:{ok:boolean;error?:string})=>{error=state.ok?'':state.error??'daemon is unavailable'});window.go.main.App.Follow();return()=>{offSnapshot();offConnection()}})
 </script>
-<svelte:window onkeydown={shortcut}/>
+<svelte:window onkeydowncapture={shortcut}/>
 <div class="app">{#if error}<div class="banner">The daemon does not answer: {error}. Retrying…</div>{/if}
-<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><Settings bind:open={settingsOpen}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
+<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
 <div class="main"><div class="canvas"><Canvas {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
 {#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} onremove={id=>askRemove([id])}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>
 {#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} onclose={()=>term=undefined}/>{/key}{/if}
 {#if creating}<NewSession started={(id:string)=>{selection=[id];creating=false}} close={()=>creating=false}/>{/if}
+{#if shortcutsOpen}<Shortcuts onclose={()=>shortcutsOpen=false}/>{/if}
 {#if removing}<div class="overlay" role="dialog" aria-label="Remove" tabindex="-1" onkeydown={e=>{if(e.key==='Escape'&&!removeBusy){e.preventDefault();removing=undefined}}}><form class="confirm" onsubmit={e=>{e.preventDefault();removeNodes()}}>
  <p>Remove <b>{removing.title}</b>{removing.under?` and ${removing.under} descendant${removing.under===1?'':'s'}`:''}?</p>
  <p class="hint">This permanently removes the selected nodes and their execution history. Active sessions are stopped first; log files stay on disk.</p>
  {#if removing.error}<p class="error">{removing.error}</p>{/if}
  <div class="buttons"><button type="button" disabled={removeBusy} onclick={()=>removing=undefined}>Cancel</button><button class="primary" disabled={removeBusy} use:focus>{removeBusy?'Removing…':'Remove'}</button></div>
  </form></div>{/if}
-<footer>{graph.nodes.size} nodes · ⌘N new session · f fits the view · drag selects · drag a node (a group by its title) moves it with the selection · r puts it back · shift adds · space + drag or two fingers pan · pinch zooms · double click opens a terminal · ⌘⌫ removes · Esc clears the selection</footer>
+<footer>{graph.nodes.size} nodes · drag to select · drag a node to move it · two-finger pan · pinch to zoom · double-click a node to open its terminal</footer>
 </div>
 
 <style>
@@ -80,6 +89,7 @@
   .brand { font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); font-size: 12px;
     padding: 0 8px 0 82px; }
   .kbd { opacity: 0.6; margin-left: 6px; font-size: 11px; }
+  .shortcuts-toggle { width: 30px; padding: 0; justify-content: center; font-size: 14px; }
   .main { flex: 1; min-height: 0; display: flex; }
   .canvas { flex: 1; min-width: 0; overflow: hidden; margin: 8px; border-radius: var(--radius);
     border: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-solid) 60%, transparent); }

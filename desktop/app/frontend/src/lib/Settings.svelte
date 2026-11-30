@@ -45,11 +45,15 @@
  })
  function close(){open=false}
  function toggle(){open=!open}
- function key(e:KeyboardEvent){if(open&&e.key==='Escape')close()}
+ function key(e:KeyboardEvent){
+  if(!open)return
+  if(e.metaKey&&e.key.toLowerCase()==='w'){e.preventDefault();e.stopImmediatePropagation();close();return}
+  if(e.key==='Escape'){e.preventDefault();close()}
+ }
  async function openFolder(kind:string){try{await window.go.main.App.OpenLibrary(kind)}catch(e){error=String(e)}}
  const count=(kind:string)=>entries.filter(x=>x.kind===kind).length
 </script>
-<svelte:window onkeydown={key}/>
+<svelte:window onkeydowncapture={key}/>
 <div class="settings"><button class="quiet gear" onclick={toggle} title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
 {#if open}<button class="scrim" aria-label="Close settings" onclick={close}></button><div class="pop" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1">
  <header class="modal-head"><div><h2>Settings</h2><p>Configure Flows for this machine.</p></div><button class="close" aria-label="Close settings" onclick={close}>×</button></header>
@@ -90,7 +94,7 @@
   .pop { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 30; width: min(820px,calc(100vw - 40px)); height: min(690px,calc(100vh - 40px)); overflow: hidden;
     background: var(--elevated); border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }
 .modal-head{height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--border)}.modal-head h2{margin:0;font-size:16px}.modal-head p{margin:3px 0 0;color:var(--text-3);font-size:12px}.close{width:28px;height:28px;padding:0;justify-content:center;font-size:19px}
-.modal-body{height:calc(100% - 64px);display:grid;grid-template-columns:205px 1fr;min-height:0}.sections{display:flex;flex-direction:column;gap:4px;padding:12px;border-right:1px solid var(--border);background:color-mix(in srgb,var(--surface) 45%,transparent)}.sections button{display:grid;gap:4px;padding:10px;text-align:left;background:transparent;border-color:transparent}.sections button.active{background:var(--surface);border-color:var(--border);color:var(--accent)}.sections small{font-size:11px;color:var(--text-3)}.settings-content{padding:20px 24px;overflow:auto}.settings-content section+section{margin-top:26px;padding-top:20px;border-top:1px solid var(--border)}.settings-content section h3{margin:0 0 7px;font-size:14px}
+.modal-body{height:calc(100% - 64px);display:grid;grid-template-columns:205px 1fr;min-height:0}.sections{display:flex;flex-direction:column;gap:8px;padding:12px;border-right:1px solid var(--border);background:color-mix(in srgb,var(--surface) 45%,transparent)}.sections button{width:100%;min-width:0;height:auto;min-height:58px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;padding:10px;text-align:left;white-space:normal;line-height:1.35;background:transparent;border-color:transparent}.sections button strong,.sections button small{display:block;max-width:100%;overflow-wrap:anywhere}.sections button.active{background:var(--surface);border-color:var(--border);color:var(--accent)}.sections small{font-size:11px;color:var(--text-3)}.settings-content{padding:20px 24px;overflow:auto}.settings-content section+section{margin-top:26px;padding-top:20px;border-top:1px solid var(--border)}.settings-content section h3{margin:0 0 7px;font-size:14px}
 .hint{color:var(--text-3);font-size:12px;margin:4px 0 10px}.count{color:var(--text-3)}
 .tabs{display:flex;gap:4px;margin-top:8px}.tabs button{height:26px;padding:0 10px;flex:1;justify-content:center;white-space:nowrap;text-transform:none;letter-spacing:0}.tabs button.on{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 55%,var(--border))}
 .library-row{display:flex;align-items:center;justify-content:space-between;padding:5px 0;color:var(--text-2)}.count{margin-left:6px}.folder{font-size:11px;padding:4px 8px}.error{color:var(--danger);overflow-wrap:anywhere}

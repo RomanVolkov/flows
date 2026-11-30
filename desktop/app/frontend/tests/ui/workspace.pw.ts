@@ -11,6 +11,31 @@ test('boots with an empty workspace and recovers from a lost connection', async 
   await expect(page.getByText(/offline/)).toHaveCount(0)
 })
 
+test('opens keyboard shortcut help from the toolbar and keyboard', async ({ page, launch }) => {
+  await launch()
+  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click()
+  const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+  await expect(help.getByRole('heading', { name: 'Workspace' })).toBeVisible()
+  await expect(help.getByText('Fit view')).toBeVisible()
+  await expect(help.getByText('Close terminal')).toBeVisible()
+  await page.keyboard.press('Meta+w')
+  await expect(help).toHaveCount(0)
+
+  await page.keyboard.press('Shift+/')
+  await expect(help).toBeVisible()
+  await page.keyboard.press('Shift+/')
+  await expect(help).toHaveCount(0)
+})
+
+test('closes the New session modal with Cmd+W', async ({ page, launch }) => {
+  await launch()
+  await page.keyboard.press('Meta+n')
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Meta+w')
+  await expect(dialog).toHaveCount(0)
+})
+
 test('creates a session with the selected harness, folder and prompt', async ({ page, launch }) => {
   await launch()
   await page.keyboard.press('Meta+n')
@@ -208,6 +233,26 @@ test('shows invalid packages in Settings and clears resolved diagnostics', async
   await expect(settings.getByText('broken-workflow')).toBeVisible()
   await expect(settings.getByText('Malformed workflow YAML')).toBeVisible()
   await expect(settings.getByRole('list', { name: 'Package preparation' })).toHaveCount(0)
+})
+
+test('keeps Settings section labels apart and closes with Cmd+W', async ({ page, launch }) => {
+  await launch()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  const navigation = dialog.getByRole('navigation', { name: 'Settings sections' })
+  const scheduled = navigation.getByRole('button', { name: /Scheduled workflows/ })
+  const title = scheduled.locator('strong')
+  const subtitle = scheduled.locator('small')
+  await expect(title).toBeVisible()
+  await expect(subtitle).toBeVisible()
+  const titleBox = await title.boundingBox()
+  const subtitleBox = await subtitle.boundingBox()
+  expect(titleBox).not.toBeNull()
+  expect(subtitleBox).not.toBeNull()
+  expect(titleBox!.y + titleBox!.height).toBeLessThanOrEqual(subtitleBox!.y)
+
+  await page.keyboard.press('Meta+w')
+  await expect(dialog).toHaveCount(0)
 })
 
 test('renders adaptive workflow controls and reports missing required inputs', async ({ page, launch }) => {

@@ -130,7 +130,7 @@
   }catch(e){error=String(e)}finally{busy=false}
  }
 </script>
-<div class="overlay" role="dialog" aria-modal="true" aria-label="New session" tabindex="-1" onclick={e=>{if(e.target===e.currentTarget)close()}} onkeydown={(e)=>{if(e.key==='Escape'){e.preventDefault();if(listOpen && matches.length)listOpen=false;else close()}else if(e.metaKey&&e.key==='Enter'){e.preventDefault();e.currentTarget.querySelector<HTMLButtonElement>('button.primary')?.click()}}}>
+<div class="overlay" role="dialog" aria-modal="true" aria-label="New session" tabindex="-1" onclick={e=>{if(e.target===e.currentTarget)close()}} onkeydown={(e)=>{if(e.metaKey&&e.key.toLowerCase()==='w'){e.preventDefault();e.stopImmediatePropagation();close()}else if(e.key==='Escape'){e.preventDefault();if(listOpen && matches.length)listOpen=false;else close()}else if(e.metaKey&&e.key==='Enter'){e.preventDefault();e.currentTarget.querySelector<HTMLButtonElement>('button.primary')?.click()}}}>
  <form class="dialog" onsubmit={(e)=>{e.preventDefault();create()}}>
   <h2>New</h2>
   <label for="scenario">Scenario</label>
