@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -183,6 +184,13 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	exit := make(chan host.Record, 1)
 	go func() { exit <- h.Wait() }()
 	defer func() {
+		if r.ctx != nil && r.ctx.Err() != nil {
+			// The daemon is shutting down. Leave the detached host alive so the
+			// next daemon can adopt the session even though this workflow runner
+			// itself is not resumable yet.
+			_ = h.Close()
+			return
+		}
 		_ = h.RequestStop(800 * time.Millisecond)
 		r.runs.sessions.RecordExit(h.Wait())
 	}()
@@ -218,26 +226,92 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 
 // The workflow runner owns completion of these hosts because their output must
 // commit with the step outcome before a downstream node can start.
-func (m *RunManager) startWorkflowHost(ctx context.Context, attemptID string, kind harness.Kind, launch harness.ResolvedLaunch) (*host.Host, error) {
+func (m *RunManager) startWorkflowHost(ctx context.Context, attemptID string, kind harness.Kind, launch harness.ResolvedLaunch) (sessionHost, error) {
+	startupCtx, cancelStartup := context.WithCancel(ctx)
+	finishStartup := m.sessions.beginHostStartup(attemptID, cancelStartup)
+	defer func() {
+		finishStartup()
+		cancelStartup()
+	}()
+	ctx = startupCtx
 	id := "sess-" + shortHex(8)
+	hostStateDir := filepath.Join(m.home.State, "hosts", id)
 	args, env := launch.Argv[1:], launch.Env
 	if kind == harness.KindAgy {
 		args, env = m.agyUsageLaunch(attemptID, args, env)
 	}
-	h, err := host.Start(ctx, host.Config{
-		SessionID: id, Harness: string(kind), AttemptID: attemptID, StateDir: filepath.Join(m.home.State, "hosts", id),
+	cfg := host.Config{
+		SessionID: id, Harness: string(kind), AttemptID: attemptID, StateDir: hostStateDir,
 		SocketPath: filepath.Join(m.home.Runtime, "h-"+id+".sock"), WorkDir: launch.WorkDir,
 		Command: launch.Argv[0], Args: args, Env: env, InitialPrompt: launch.PTYPrompt,
 		InitialScreen: []byte(theme.TerminalOSC()),
-	})
+	}
+	binary, err := m.hostBinaryPath()
 	if err != nil {
 		return nil, err
 	}
-	if err := h.WaitCheckoutReady(ctx); err != nil {
-		_ = h.RequestStop(800 * time.Millisecond)
-		_ = h.Close()
+	insp, err := host.InspectHost(hostStateDir, m.home.State)
+	if err != nil {
+		return nil, fmt.Errorf("inspect existing workflow host: %w", err)
+	}
+	claimCreated := false
+	if insp.Health == host.HealthMissing {
+		claimIntent := LaunchIntent{SessionID: id, AttemptID: attemptID}
+		claimCreated, err = claimHostStartup(hostStateDir, claimIntent)
+		if err != nil {
+			return nil, err
+		}
+		if !claimCreated {
+			insp, err = waitForClaimedHost(ctx, hostStateDir, m.home.State)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if insp.Health != host.HealthMissing {
+		if insp.Record.SessionID != id || insp.Record.AttemptID != attemptID {
+			return nil, errors.New("existing workflow host does not match the attempt")
+		}
+		switch insp.Health {
+		case host.HealthLive:
+			removeHostStartupClaim(hostStateDir)
+			adopted := adoptHostProcess(insp.Record, hostStateDir)
+			m.mu.Lock()
+			m.hosts[attemptID] = adopted
+			m.mu.Unlock()
+			m.sessions.mu.Lock()
+			m.sessions.adopted[id] = insp.Record
+			m.sessions.leases[attemptID] = host.LeaseHeld
+			m.sessions.mu.Unlock()
+			return adopted, nil
+		case host.HealthExited:
+			removeHostStartupClaim(hostStateDir)
+			return nil, errors.New("workflow harness exited before the daemon adopted its session")
+		default:
+			return nil, fmt.Errorf("workflow host is %s with lease %s", insp.Health, insp.Lease)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		if claimCreated {
+			removeHostStartupClaim(hostStateDir)
+		}
 		return nil, err
 	}
+	h, err := startHostProcess(binary, nil, cfg, nil)
+	if err != nil {
+		if claimCreated {
+			removeHostStartupClaim(hostStateDir)
+		}
+		return nil, err
+	}
+	if err := h.WaitCheckoutReady(ctx); err != nil {
+		h.abortStartup()
+		if h.canReleaseStartupClaim() {
+			removeHostStartupClaim(hostStateDir)
+		}
+		return nil, err
+	}
+	removeHostStartupClaim(hostStateDir)
 	m.mu.Lock()
 	m.hosts[attemptID] = h
 	m.mu.Unlock()

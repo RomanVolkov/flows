@@ -43,28 +43,29 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 		return err
 	}
 	defer state.Close()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 
 	sessions := NewSessionManager(state, home.State)
 	if _, err := sessions.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile sessions: %w", err)
 	}
 	runs := NewRunManager(home, state, sessions)
+	runs.SetWatcherContext(ctx)
 	if err := runs.ReconcileIntents(ctx); err != nil {
 		return fmt.Errorf("reconcile launch intents: %w", err)
 	}
-	defer runs.CloseHosts()
+	defer runs.DetachHosts()
 
 	listener, err := listen(home.Socket())
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
 	go runs.WatchAdoptedHosts(ctx)
 	libraryWorker := newLibraryReconciler(home)
 	go libraryWorker.run(ctx)
-	if err := state.MarkUnfinishedRunsInterrupted(ctx); err != nil {
+	if err := state.MarkUnfinishedRunsInterrupted(ctx, sessions.LiveAttemptIDs()...); err != nil {
 		return fmt.Errorf("mark interrupted workflows: %w", err)
 	}
 	notifications, err := builtin.NewNotificationCenter(home.State)

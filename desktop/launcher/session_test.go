@@ -2,7 +2,9 @@ package launcher
 
 import (
 	"context"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -27,6 +29,24 @@ func isolatedHome(t *testing.T) paths.Home {
 	}
 	t.Cleanup(func() { _ = home.InitRuntime() })
 	return home
+}
+
+func testFlowsHostBinary(t *testing.T) string {
+	t.Helper()
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "../.."))
+	binary := filepath.Join(t.TempDir(), "flows-host")
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/flows-host")
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build flows-host: %v\n%s", err, output)
+	}
+	return binary
 }
 
 func TestCrashRecoveryAfterIntentCommitAndBeforeRegistration(t *testing.T) {
@@ -63,7 +83,8 @@ func TestCrashRecoveryAfterIntentCommitAndBeforeRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess2 := localapi.NewSessionManager(st2, home.State)
-	runs2 := localapi.NewRunManager(home, st2, sess2)
+	hostBinary := testFlowsHostBinary(t)
+	runs2 := localapi.NewRunManagerWithHostBinary(home, st2, sess2, hostBinary)
 
 	resp1, err := runs2.LaunchSession(ctx, req)
 	if err != nil {
@@ -80,7 +101,7 @@ func TestCrashRecoveryAfterIntentCommitAndBeforeRegistration(t *testing.T) {
 	}
 	defer st3.Close()
 	sess3 := localapi.NewSessionManager(st3, home.State)
-	runs3 := localapi.NewRunManager(home, st3, sess3)
+	runs3 := localapi.NewRunManagerWithHostBinary(home, st3, sess3, hostBinary)
 
 	resp2, err := runs3.LaunchSession(ctx, req)
 	if err != nil {
@@ -114,7 +135,7 @@ func TestTwoRootsLauncherInspectorAndDockReconnect(t *testing.T) {
 	defer st.Close()
 
 	sess := localapi.NewSessionManager(st, home.State)
-	runs := localapi.NewRunManager(home, st, sess)
+	runs := localapi.NewRunManagerWithHostBinary(home, st, sess, testFlowsHostBinary(t))
 	defer runs.CloseHosts()
 
 	shell := inspector.NewShellState()

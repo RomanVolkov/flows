@@ -117,6 +117,7 @@ outputs:
 	writePackageFile(t, dir, "prompt.md", "Review {{ name }}")
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
 	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,9 +127,10 @@ outputs:
 	worker.reconcile(ctx)
 	sessions := NewSessionManager(st, home.State)
 	runs := NewRunManager(home, st, sessions)
+	runs.hostBinary = buildFlowsHost(t)
 	defer runs.CloseHosts()
-	runner := &workflowRunner{ctx: ctx, state: st, library: worker, runs: runs, cancellations: make(map[string]context.CancelFunc)}
-	defer func() { cancel(); runner.wg.Wait() }()
+	runner := &workflowRunner{ctx: runnerCtx, state: st, library: worker, runs: runs, cancellations: make(map[string]context.CancelFunc)}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
 	digest := worker.snapshot().Entries[0].Digest
 	start := func(id, name string) {
 		t.Helper()
@@ -181,4 +183,72 @@ outputs:
 		run, err := st.WorkflowRunByRequest(ctx, "fail")
 		return err == nil && run.Status == store.Failed
 	})
+	if err := os.Remove(filepath.Join(workdir, "ready.txt")); err != nil {
+		t.Fatal(err)
+	}
+	start("restart", "daemon restart")
+	var tokenAfterRestart []byte
+	wait(func() bool {
+		tokenAfterRestart, err = os.ReadFile(filepath.Join(workdir, "ready.txt"))
+		return err == nil
+	})
+	attemptID := strings.Fields(string(tokenAfterRestart))[0]
+	var active host.Record
+	wait(func() bool {
+		for _, session := range sessions.List() {
+			if session.AttemptID == attemptID {
+				active, err = host.LoadRecord(filepath.Join(home.State, "hosts", session.SessionID))
+				return err == nil && active.Host.PID > 0 && host.VerifyProcess(active.Host) == nil
+			}
+		}
+		return false
+	})
+	if active.Host.PID == 0 || host.VerifyProcess(active.Host) != nil {
+		t.Fatalf("workflow host was not live before daemon shutdown: %+v", active)
+	}
+	cancelRunner()
+	runner.wg.Wait()
+	if host.VerifyProcess(active.Host) != nil {
+		t.Fatal("workflow harness host stopped during daemon shutdown")
+	}
+	liveAttempts := sessions.LiveAttemptIDs()
+	if len(liveAttempts) != 1 || liveAttempts[0] != attemptID {
+		t.Fatalf("live workflow session was not retained: %v", liveAttempts)
+	}
+	if err := st.MarkUnfinishedRunsInterrupted(ctx, liveAttempts...); err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.WorkflowRunByRequest(ctx, "restart")
+	if err != nil || run.Status != store.Interrupted {
+		t.Fatalf("workflow run after daemon recovery = %+v, %v", run, err)
+	}
+	view, err := st.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range view.Nodes {
+		if node.AttemptID != nil && *node.AttemptID == attemptID && node.Status != store.Running {
+			t.Fatalf("live workflow harness node was interrupted: %+v", node)
+		}
+	}
+	sessionsAfterRestart := NewSessionManager(st, home.State)
+	report, err := sessionsAfterRestart.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile workflow host after daemon restart: %v", err)
+	}
+	if len(report.Adopted) != 1 || report.Adopted[0].SessionID != active.SessionID {
+		t.Fatalf("workflow host was not adopted after restart: %+v", report.Adopted)
+	}
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	runsAfterRestart := NewRunManagerWithHostBinary(home, st, sessionsAfterRestart, runs.hostBinary)
+	runsAfterRestart.SetWatcherContext(watchCtx)
+	go runsAfterRestart.WatchAdoptedHosts(watchCtx)
+	defer func() {
+		cancelWatch()
+		runsAfterRestart.DetachHosts()
+	}()
+	adopted, ok := sessionsAfterRestart.Adopted(active.SessionID)
+	if !ok || adopted.Host.PID != active.Host.PID || adopted.SocketPath != active.SocketPath {
+		t.Fatalf("workflow host identity changed after adoption: %+v", adopted)
+	}
 }

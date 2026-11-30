@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,6 +113,57 @@ func TestAdoptLiveHostAcrossDaemonRestart(t *testing.T) {
 	}
 	if h.Record().StreamSeq <= seqBefore {
 		t.Fatalf("expected stream seq to advance past %d, got %d", seqBefore, h.Record().StreamSeq)
+	}
+}
+
+func TestInspectHostRejectsIncompatibleControlProtocolWithoutSignaling(t *testing.T) {
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	defer cancelHost()
+	stateDir := t.TempDir()
+	originalSocket := testSocketPath(t)
+	h, err := Start(hostCtx, Config{
+		SessionID: "sess-old-protocol", AttemptID: "att-old-protocol", StateDir: stateDir,
+		SocketPath: originalSocket, Command: "/bin/sleep", Args: []string{"30"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer h.Close()
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelReady()
+	if err := h.WaitCheckoutReady(readyCtx); err != nil {
+		t.Fatalf("WaitCheckoutReady: %v", err)
+	}
+	rec, err := LoadRecord(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incompatibleSocket := testSocketPath(t)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: incompatibleSocket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(ProcessStatus{Protocol: ProcessProtocolVersion + 1, Record: rec})
+	}))
+	rec.SocketPath = incompatibleSocket
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(filepath.Join(stateDir, "host.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	insp, err := InspectHost(stateDir, "")
+	if err != nil {
+		t.Fatalf("InspectHost: %v", err)
+	}
+	if insp.Health != HealthLost || insp.Lease != LeaseUnresolved {
+		t.Fatalf("incompatible host state = health %s lease %s, want lost/unresolved", insp.Health, insp.Lease)
+	}
+	if err := VerifyProcess(rec.Child); err != nil {
+		t.Fatalf("incompatible protocol check signaled the live child: %v", err)
 	}
 }
 

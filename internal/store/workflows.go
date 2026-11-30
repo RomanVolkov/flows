@@ -227,13 +227,24 @@ func (s *Store) FinishWorkflowNode(ctx context.Context, nodeID string, status St
 	})
 }
 
-func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context) error {
+func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context, liveAttempts ...string) error {
+	live := make(map[string]struct{}, len(liveAttempts))
+	for _, attemptID := range liveAttempts {
+		if attemptID != "" {
+			live[attemptID] = struct{}{}
+		}
+	}
 	return s.write(ctx, func(tx *writeTx) error {
 		nodes, err := collect(ctx, tx.Tx, "SELECT "+nodeColumns+" FROM nodes WHERE run_id IN (SELECT run_id FROM workflow_runs WHERE status IN ('ready','running')) AND status IN ('ready','running','waiting_for_dependencies','stopping','waiting_for_input')", scanNode)
 		if err != nil {
 			return err
 		}
 		for _, node := range nodes {
+			if node.AttemptID != nil {
+				if _, ok := live[*node.AttemptID]; ok {
+					continue
+				}
+			}
 			var unknown bool
 			err := tx.QueryRowContext(ctx, "SELECT in_flight_unknown FROM workflow_steps WHERE node_id=?", node.ID).Scan(&unknown)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {

@@ -4,7 +4,16 @@ set -eu
 VERSION="${VERSION:-0.1.0-test}"
 ARCH="${ARCH:-$(uname -m)}"
 OUT_DIR="$(mktemp -d)"
-trap 'rm -rf "${OUT_DIR}"' EXIT
+HOST_ROOT="/tmp/flows-release-host-$$"
+HOST_PID=""
+cleanup() {
+  if [ -n "${HOST_PID}" ]; then
+    kill "${HOST_PID}" >/dev/null 2>&1 || true
+    wait "${HOST_PID}" >/dev/null 2>&1 || true
+  fi
+  rm -rf "${HOST_ROOT}" "${OUT_DIR}"
+}
+trap cleanup EXIT
 
 VERSION="${VERSION}" ARCH="${ARCH}" OUT_DIR="${OUT_DIR}" sh build/package-macos.sh
 
@@ -33,6 +42,35 @@ test -f "${ARCHIVE}.sha256"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "${APP}/Info.plist" >/dev/null
 fi
+
+# Exercise detached host launch, readiness, explicit stop and exit receipt.
+mkdir -m 700 -p "${HOST_ROOT}/state"
+cat > "${HOST_ROOT}/spec.json" <<EOF
+{"protocol":1,"session_id":"release-check","attempt_id":"release-check-attempt","state_dir":"${HOST_ROOT}/state","socket_path":"${HOST_ROOT}/host.sock","command":"/bin/sleep","args":["30"]}
+EOF
+"${APP}/MacOS/flows-host" serve --spec-stdin < "${HOST_ROOT}/spec.json" >/dev/null 2>&1 &
+HOST_PID=$!
+attempt=0
+while [ ! -S "${HOST_ROOT}/host.sock" ]; do
+  attempt=$((attempt + 1))
+  if [ "${attempt}" -ge 100 ] || ! kill -0 "${HOST_PID}" >/dev/null 2>&1; then
+    echo "flows-host did not create its control socket" >&2
+    exit 1
+  fi
+  sleep 0.05
+done
+nonce="$(sed -n 's/.*"start_nonce":[[:space:]]*"\([^"]*\)".*/\1/p' "${HOST_ROOT}/state/host.json")"
+test -n "${nonce}"
+curl --fail --silent --show-error --unix-socket "${HOST_ROOT}/host.sock" \
+  -H "X-Flows-Host-Nonce: ${nonce}" \
+  "http://localhost/v1/sessions/release-check/control/state" | grep -q '"checkout_ready":true'
+curl --fail --silent --show-error --unix-socket "${HOST_ROOT}/host.sock" \
+  -H "X-Flows-Host-Nonce: ${nonce}" -H 'Content-Type: application/json' \
+  --data '{"protocol":1,"action":"stop","grace_ms":100}' \
+  "http://localhost/v1/sessions/release-check/control/command" >/dev/null
+wait "${HOST_PID}" || true
+HOST_PID=""
+grep -q '"status"[[:space:]]*:[[:space:]]*"exited"' "${HOST_ROOT}/state/host.json"
 
 # Exercise the same library initialization as both installers in an isolated home.
 export FLOWS_HOME="${OUT_DIR}/test-home"

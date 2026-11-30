@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -46,6 +45,7 @@ type Inspection struct {
 // ReconcileReport summarizes daemon startup recovery across all persisted hosts.
 type ReconcileReport struct {
 	Adopted     []Record
+	Lost        []Record
 	Completed   []string
 	Interrupted []string
 	Unresolved  []string
@@ -84,7 +84,7 @@ func InspectHost(stateDir, outboxRoot string) (Inspection, error) {
 
 	hostErr := VerifyProcess(rec.Host)
 	childErr := VerifyProcess(rec.Child)
-	socketAlive := probeSocket(rec.SocketPath)
+	socketAlive := probeProcessAPI(rec)
 
 	if hostErr == nil && childErr == nil && socketAlive {
 		insp.Health = HealthLive
@@ -98,16 +98,23 @@ func InspectHost(stateDir, outboxRoot string) (Inspection, error) {
 	return insp, nil
 }
 
-func probeSocket(socketPath string) bool {
-	if socketPath == "" {
+func probeProcessAPI(rec Record) bool {
+	if rec.SocketPath == "" || rec.SessionID == "" || rec.StartNonce == "" {
 		return false
 	}
-	conn, err := net.DialTimeout("unix", socketPath, 250*time.Millisecond)
-	if err != nil {
+	client := NewProcessAPIClient(rec.SocketPath, rec.SessionID, rec.StartNonce)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	status, err := client.State(ctx)
+	if err != nil || status.Protocol != ProcessProtocolVersion {
 		return false
 	}
-	_ = conn.Close()
-	return true
+	return status.Record.SessionID == rec.SessionID &&
+		status.Record.Host.PID == rec.Host.PID &&
+		status.Record.Host.BirthNano == rec.Host.BirthNano &&
+		status.Record.Child.PID == rec.Child.PID &&
+		status.Record.Child.BirthNano == rec.Child.BirthNano
 }
 
 func confirmStoppedLease(child ProcessIdentity) LeaseStatus {
@@ -246,7 +253,10 @@ func ReconcileAll(ctx context.Context, st *store.Store, hostsRoot, outboxRoot st
 			}
 
 		case HealthLost:
-			if insp.Lease == LeaseUnresolved {
+			if insp.Record.SessionID != "" {
+				report.Lost = append(report.Lost, insp.Record)
+			}
+			if insp.Lease == LeaseUnresolved && insp.Record.AttemptID != "" {
 				report.Unresolved = append(report.Unresolved, insp.Record.AttemptID)
 			}
 			if insp.Record.AttemptID != "" {

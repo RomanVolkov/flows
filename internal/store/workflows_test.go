@@ -58,3 +58,36 @@ func TestWorkflowRunTransactionAndInterruption(t *testing.T) {
 		t.Fatalf("%d workflow runs remain", got)
 	}
 }
+
+func TestMarkUnfinishedRunsInterruptedPreservesLiveSessionAttempts(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	spec := NewWorkflowRun{RequestID: "live-session-request", WorkflowID: "external", Digest: "package", SnapshotDigest: "snapshot", Inputs: []byte("{}"), Snapshot: []byte("{}"),
+		Steps: []WorkflowStep{{NodeID: "live-step", StepID: "invoke", Kind: "session", InvocationID: "call"}}}
+	if _, _, err := s.CreateWorkflowRun(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.StartAttempt(ctx, "live-step")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkUnfinishedRunsInterrupted(ctx, attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range view.Nodes {
+		if node.ID == "live-step" && node.Status != Running {
+			t.Fatalf("live session node was interrupted: %+v", node)
+		}
+	}
+	run, err := s.WorkflowRunByRequest(ctx, spec.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != Interrupted {
+		t.Fatalf("workflow orchestration status = %q, want interrupted", run.Status)
+	}
+}

@@ -70,9 +70,11 @@ type RunManager struct {
 	store    *store.Store
 	sessions *SessionManager
 
-	mu      sync.Mutex
-	hosts   map[string]*host.Host
-	watched map[string]bool
+	mu         sync.Mutex
+	hosts      map[string]sessionHost
+	watched    map[string]bool
+	hostBinary string
+	watchCtx   context.Context
 }
 
 // NewRunManager creates a RunManager backed by home, st, and sessions.
@@ -81,9 +83,23 @@ func NewRunManager(home paths.Home, st *store.Store, sessions *SessionManager) *
 		home:     home,
 		store:    st,
 		sessions: sessions,
-		hosts:    make(map[string]*host.Host),
+		hosts:    make(map[string]sessionHost),
 		watched:  make(map[string]bool),
 	}
+}
+
+// NewRunManagerWithHostBinary creates a manager using an explicit flows-host
+// executable. The normal constructor resolves the binary beside flowsd or on PATH.
+func NewRunManagerWithHostBinary(home paths.Home, st *store.Store, sessions *SessionManager, binary string) *RunManager {
+	manager := NewRunManager(home, st, sessions)
+	manager.hostBinary = binary
+	return manager
+}
+
+func (m *RunManager) SetWatcherContext(ctx context.Context) {
+	m.mu.Lock()
+	m.watchCtx = ctx
+	m.mu.Unlock()
 }
 
 func (m *RunManager) intentsDir() string {
@@ -214,6 +230,13 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 // EnsureHostStarted acquires an exclusive per-attempt startup lock and either
 // adopts an already-started host for the attempt or starts a new host process.
 func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent) (CreateRunResponse, error) {
+	startupCtx, cancelStartup := context.WithCancel(ctx)
+	finishStartup := m.sessions.beginHostStartup(intent.AttemptID, cancelStartup)
+	defer func() {
+		finishStartup()
+		cancelStartup()
+	}()
+	ctx = startupCtx
 	if err := m.home.InitRuntime(); err != nil {
 		return CreateRunResponse{}, err
 	}
@@ -242,25 +265,77 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 	m.mu.Unlock()
 
 	hostStateDir := filepath.Join(m.home.State, "hosts", intent.SessionID)
-	// Check if host already started on disk before daemon registered it.
-	if insp, err := host.InspectHost(hostStateDir, m.home.State); err == nil && insp.Health == host.HealthLive {
-		m.sessions.mu.Lock()
-		m.sessions.adopted[insp.Record.SessionID] = insp.Record
-		m.sessions.leases[insp.Record.AttemptID] = host.LeaseHeld
-		m.sessions.mu.Unlock()
-		m.watchAdoptedHost(context.Background(), insp.Record)
+	// Check whether an earlier daemon spawned this host before registering it.
+	insp, err := host.InspectHost(hostStateDir, m.home.State)
+	if err != nil {
+		return CreateRunResponse{}, fmt.Errorf("inspect existing session host: %w", err)
+	}
+	claimCreated := false
+	if insp.Health == host.HealthMissing {
+		claimCreated, err = claimHostStartup(hostStateDir, intent)
+		if err != nil {
+			return CreateRunResponse{}, err
+		}
+		if !claimCreated {
+			insp, err = waitForClaimedHost(ctx, hostStateDir, m.home.State)
+			if err != nil {
+				return CreateRunResponse{}, err
+			}
+		}
+	}
+	if insp.Health != host.HealthMissing {
+		if insp.Record.SessionID != intent.SessionID || insp.Record.AttemptID != intent.AttemptID {
+			return CreateRunResponse{}, errors.New("existing host state does not match the committed launch intent; refusing to replace it")
+		}
+		switch insp.Health {
+		case host.HealthLive:
+			removeHostStartupClaim(hostStateDir)
+			m.sessions.mu.Lock()
+			m.sessions.adopted[insp.Record.SessionID] = insp.Record
+			m.sessions.leases[insp.Record.AttemptID] = host.LeaseHeld
+			m.sessions.mu.Unlock()
+			adopted := adoptHostProcess(insp.Record, hostStateDir)
+			m.mu.Lock()
+			m.hosts[intent.AttemptID] = adopted
+			m.mu.Unlock()
+			m.watchHost(adopted)
 
-		intent.State = "started"
-		_ = m.saveIntent(intent)
-		return CreateRunResponse{
-			RequestID:  intent.RequestID,
-			RunID:      intent.RunID,
-			NodeID:     intent.NodeID,
-			AttemptID:  intent.AttemptID,
-			SessionID:  insp.Record.SessionID,
-			SocketPath: insp.Record.SocketPath,
-			Status:     insp.Record.Status,
-		}, nil
+			intent.State = "started"
+			_ = m.saveIntent(intent)
+			return CreateRunResponse{
+				RequestID:  intent.RequestID,
+				RunID:      intent.RunID,
+				NodeID:     intent.NodeID,
+				AttemptID:  intent.AttemptID,
+				SessionID:  insp.Record.SessionID,
+				SocketPath: insp.Record.SocketPath,
+				Status:     insp.Record.Status,
+			}, nil
+		case host.HealthExited:
+			removeHostStartupClaim(hostStateDir)
+			m.sessions.mu.Lock()
+			m.sessions.adopted[insp.Record.SessionID] = insp.Record
+			m.sessions.leases[insp.Record.AttemptID] = host.LeaseReleased
+			m.sessions.mu.Unlock()
+			intent.State = "started"
+			_ = m.saveIntent(intent)
+			return CreateRunResponse{
+				RequestID: intent.RequestID, RunID: intent.RunID, NodeID: intent.NodeID,
+				AttemptID: intent.AttemptID, SessionID: insp.Record.SessionID,
+				SocketPath: insp.Record.SocketPath, Status: insp.Record.Status,
+			}, nil
+		case host.HealthLost:
+			_ = markHostStartupClaimLost(hostStateDir)
+			return CreateRunResponse{}, fmt.Errorf("existing session host is lost (lease %s); refusing to launch a duplicate harness", insp.Lease)
+		default:
+			return CreateRunResponse{}, fmt.Errorf("existing session host is %s; refusing to launch a replacement", insp.Health)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		if claimCreated {
+			removeHostStartupClaim(hostStateDir)
+		}
+		return CreateRunResponse{}, err
 	}
 
 	args := intent.Args
@@ -268,7 +343,7 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 	if intent.Harness == harness.KindAgy {
 		args, env = m.agyUsageLaunch(intent.AttemptID, args, env)
 	}
-	h, err := host.Start(context.Background(), host.Config{
+	cfg := host.Config{
 		SessionID:     intent.SessionID,
 		Harness:       string(intent.Harness),
 		AttemptID:     intent.AttemptID,
@@ -280,16 +355,31 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 		Env:           env,
 		InitialPrompt: intent.Prompt,
 		InitialScreen: []byte(theme.TerminalOSC()),
-	})
+	}
+	binary, err := m.hostBinaryPath()
 	if err != nil {
+		if claimCreated {
+			removeHostStartupClaim(hostStateDir)
+		}
+		return CreateRunResponse{}, err
+	}
+	h, err := startHostProcess(binary, nil, cfg, nil)
+	if err != nil {
+		if claimCreated {
+			removeHostStartupClaim(hostStateDir)
+		}
 		return CreateRunResponse{}, err
 	}
 	if err := h.WaitCheckoutReady(ctx); err != nil {
-		_ = h.Close()
+		h.abortStartup()
+		if h.canReleaseStartupClaim() {
+			removeHostStartupClaim(hostStateDir)
+		}
 		return CreateRunResponse{}, err
 	}
 
 	rec := h.Record()
+	removeHostStartupClaim(hostStateDir)
 	m.mu.Lock()
 	m.hosts[intent.AttemptID] = h
 	m.mu.Unlock()
@@ -318,17 +408,15 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 // launched sessions are followed directly through their Host.Wait result.
 func (m *RunManager) WatchAdoptedHosts(ctx context.Context) {
 	for _, session := range m.sessions.List() {
-		if session.Status == "exited" {
+		rec, ok := m.sessions.Adopted(session.SessionID)
+		if !ok {
 			continue
 		}
-		rec, err := host.LoadRecord(filepath.Join(m.home.State, "hosts", session.SessionID))
-		if err == nil {
-			m.watchAdoptedHost(ctx, rec)
-		}
+		m.watchAdoptedHost(ctx, rec)
 	}
 }
 
-func (m *RunManager) watchHost(h *host.Host) {
+func (m *RunManager) watchHost(h sessionHost) {
 	rec := h.Record()
 	m.mu.Lock()
 	if m.watched[rec.AttemptID] {
@@ -336,34 +424,25 @@ func (m *RunManager) watchHost(h *host.Host) {
 		return
 	}
 	m.watched[rec.AttemptID] = true
+	ctx := m.watchCtx
 	m.mu.Unlock()
-	go func() { m.completeHostExit(h.Wait()) }()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		if rec := h.WaitContext(ctx); rec.SessionID != "" {
+			m.completeHostExit(rec)
+		}
+	}()
 }
 
 func (m *RunManager) watchAdoptedHost(ctx context.Context, rec host.Record) {
+	_ = ctx
+	p := adoptHostProcess(rec, filepath.Join(m.home.State, "hosts", rec.SessionID))
 	m.mu.Lock()
-	if m.watched[rec.AttemptID] {
-		m.mu.Unlock()
-		return
-	}
-	m.watched[rec.AttemptID] = true
+	m.hosts[rec.AttemptID] = p
 	m.mu.Unlock()
-	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				current, err := host.LoadRecord(filepath.Join(m.home.State, "hosts", rec.SessionID))
-				if err == nil && (current.Status == "exited" || current.ExitCode != nil) {
-					m.completeHostExit(current)
-					return
-				}
-			}
-		}
-	}()
+	m.watchHost(p)
 }
 
 func (m *RunManager) completeHostExit(rec host.Record) {
@@ -489,7 +568,7 @@ func (m *RunManager) ReconcileIntents(ctx context.Context) error {
 	return nil
 }
 
-func (m *RunManager) resolveResumeConversationID(adapter harness.Adapter, previous LaunchIntent, active *host.Host, startedAt int64) (string, bool, error) {
+func (m *RunManager) resolveResumeConversationID(adapter harness.Adapter, previous LaunchIntent, active sessionHost, startedAt int64) (string, bool, error) {
 	if active != nil {
 		if id, _, ok := adapter.ParseConversationRef(active.Preview()); ok {
 			return id, true, nil
@@ -539,10 +618,10 @@ func extractScreenJSONText(raw []byte) []byte {
 	return []byte(out.String())
 }
 
-// CloseHosts shuts down all in-process hosts owned by RunManager.
+// CloseHosts explicitly stops all session hosts owned by RunManager.
 func (m *RunManager) CloseHosts() {
 	m.mu.Lock()
-	hosts := make([]*host.Host, 0, len(m.hosts))
+	hosts := make([]sessionHost, 0, len(m.hosts))
 	for id, h := range m.hosts {
 		hosts = append(hosts, h)
 		delete(m.hosts, id)
@@ -550,6 +629,21 @@ func (m *RunManager) CloseHosts() {
 	m.mu.Unlock()
 	for _, h := range hosts {
 		_ = h.RequestStop(500 * time.Millisecond)
+		_ = h.Close()
+	}
+}
+
+// DetachHosts closes daemon-side control clients while leaving the detached
+// session host processes alive for the next daemon instance to adopt.
+func (m *RunManager) DetachHosts() {
+	m.mu.Lock()
+	hosts := make([]sessionHost, 0, len(m.hosts))
+	for id, h := range m.hosts {
+		hosts = append(hosts, h)
+		delete(m.hosts, id)
+	}
+	m.mu.Unlock()
+	for _, h := range hosts {
 		_ = h.Close()
 	}
 }

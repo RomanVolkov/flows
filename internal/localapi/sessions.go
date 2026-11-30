@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -36,9 +38,15 @@ type SessionManager struct {
 	hostsRoot  string
 	outboxRoot string
 
-	mu      sync.Mutex
-	adopted map[string]host.Record
-	leases  map[string]host.LeaseStatus
+	mu       sync.Mutex
+	adopted  map[string]host.Record
+	leases   map[string]host.LeaseStatus
+	starting map[string]hostStartup
+}
+
+type hostStartup struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // NewSessionManager creates a SessionManager rooted at stateDir.
@@ -49,40 +57,134 @@ func NewSessionManager(st *store.Store, stateDir string) *SessionManager {
 		outboxRoot: stateDir,
 		adopted:    make(map[string]host.Record),
 		leases:     make(map[string]host.LeaseStatus),
+		starting:   make(map[string]hostStartup),
+	}
+}
+
+func (m *SessionManager) beginHostStartup(attemptID string, cancel context.CancelFunc) func() {
+	entry := hostStartup{cancel: cancel, done: make(chan struct{})}
+	m.mu.Lock()
+	m.starting[attemptID] = entry
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		if current, ok := m.starting[attemptID]; ok && current.done == entry.done {
+			delete(m.starting, attemptID)
+			close(entry.done)
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *SessionManager) cancelHostStartup(ctx context.Context, attemptID string) error {
+	m.mu.Lock()
+	entry, ok := m.starting[attemptID]
+	m.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	entry.cancel()
+	select {
+	case <-entry.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
 // Reconcile adopts surviving hosts, reconciles pending completion records, and
 // records interruptions before new work starts.
 func (m *SessionManager) Reconcile(ctx context.Context) (host.ReconcileReport, error) {
+	claimedLost, err := m.reconcileStartupClaims(ctx)
+	if err != nil {
+		return host.ReconcileReport{}, err
+	}
 	report, err := host.ReconcileAll(ctx, m.store, m.hostsRoot, m.outboxRoot)
 	if err != nil {
 		return report, err
 	}
+	report.Lost = append(report.Lost, claimedLost...)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, rec := range report.Adopted {
 		m.adopted[rec.SessionID] = rec
 		m.leases[rec.AttemptID] = host.LeaseHeld
 	}
+	for _, rec := range report.Lost {
+		rec.Status = "lost"
+		m.adopted[rec.SessionID] = rec
+		m.leases[rec.AttemptID] = host.LeaseReleased
+	}
 	for _, attemptID := range report.Unresolved {
 		m.leases[attemptID] = host.LeaseUnresolved
 	}
+	for _, rec := range claimedLost {
+		m.adopted[rec.SessionID] = rec
+		m.leases[rec.AttemptID] = host.LeaseUnresolved
+	}
 	return report, nil
+}
+
+func (m *SessionManager) reconcileStartupClaims(ctx context.Context) ([]host.Record, error) {
+	entries, err := os.ReadDir(m.hostsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var lost []host.Record
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		stateDir := filepath.Join(m.hostsRoot, entry.Name())
+		claim, err := readHostStartupClaim(stateDir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			// A torn/unsupported claim cannot identify a process. Keep daemon
+			// startup available and let host reconciliation handle any record.
+			continue
+		}
+		insp, err := waitForClaimedHost(ctx, stateDir, m.outboxRoot)
+		if err == nil && insp.Health != host.HealthMissing && insp.Record.HostID != "" {
+			removeHostStartupClaim(stateDir)
+			continue // ReconcileAll below adopts, completes or records the durable host.
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		_ = markHostStartupClaimLost(stateDir)
+		rec := host.Record{SessionID: claim.SessionID, AttemptID: claim.AttemptID, Status: "lost"}
+		lost = append(lost, rec)
+		if snap, snapErr := m.store.Snapshot(ctx); snapErr == nil {
+			for _, node := range snap.Nodes {
+				if node.AttemptID != nil && *node.AttemptID == claim.AttemptID &&
+					(node.Status == store.Running || node.Status == store.WaitingForInput || node.Status == store.Stopping) {
+					_ = m.store.Transition(ctx, node.ID, store.Interrupted, nil)
+				}
+			}
+		}
+	}
+	return lost, nil
 }
 
 // Adopted returns the adopted host record for sessionID if present and still verified.
 func (m *SessionManager) Adopted(sessionID string) (host.Record, bool) {
 	m.mu.Lock()
-	rec, ok := m.adopted[sessionID]
+	expected, ok := m.adopted[sessionID]
 	m.mu.Unlock()
 	if !ok {
 		return host.Record{}, false
 	}
-	if err := host.VerifyProcess(rec.Host); err != nil {
+	insp, err := host.InspectHost(filepath.Join(m.hostsRoot, sessionID), m.outboxRoot)
+	if err != nil || insp.Health != host.HealthLive || insp.Record.SessionID != sessionID ||
+		insp.Record.AttemptID != expected.AttemptID || insp.Record.HostID != expected.HostID || insp.Record.StartNonce != expected.StartNonce {
 		return host.Record{}, false
 	}
-	return rec, true
+	return insp.Record, true
 }
 
 // LeaseForAttempt returns the checkout lease status for an attempt.
@@ -93,6 +195,28 @@ func (m *SessionManager) LeaseForAttempt(attemptID string) host.LeaseStatus {
 		return status
 	}
 	return host.LeaseReleased
+}
+
+// LiveAttemptIDs returns only attempts whose persisted host and child identities
+// still match. This lets workflow recovery preserve their session nodes.
+func (m *SessionManager) LiveAttemptIDs() []string {
+	m.mu.Lock()
+	records := make([]host.Record, 0, len(m.adopted))
+	for _, rec := range m.adopted {
+		records = append(records, rec)
+	}
+	m.mu.Unlock()
+
+	ids := make([]string, 0, len(records))
+	for _, rec := range records {
+		if rec.AttemptID == "" {
+			continue
+		}
+		if live, ok := m.Adopted(rec.SessionID); ok && live.AttemptID == rec.AttemptID {
+			ids = append(ids, rec.AttemptID)
+		}
+	}
+	return ids
 }
 
 // List returns summaries for all adopted sessions.
@@ -149,6 +273,9 @@ func (m *SessionManager) AcknowledgeStop(ctx context.Context, nodeID, attemptID 
 			return err
 		}
 	}
+	if err := m.cancelHostStartup(ctx, attemptID); err != nil {
+		return fmt.Errorf("wait for session startup to stop: %w", err)
+	}
 
 	// Verify whether the host/child is still running; if live, request stop.
 	m.mu.Lock()
@@ -163,8 +290,21 @@ func (m *SessionManager) AcknowledgeStop(ctx context.Context, nodeID, attemptID 
 	}
 	m.mu.Unlock()
 
-	if found && host.VerifyProcess(rec.Child) == nil {
-		_ = syscall.Kill(-rec.Child.PGID, syscall.SIGTERM)
+	if found {
+		stopped := false
+		if host.VerifyProcess(rec.Host) == nil {
+			client := host.NewProcessAPIClient(rec.SocketPath, rec.SessionID, rec.StartNonce)
+			stopCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			_, stopErr := client.Command(stopCtx, host.ControlRequest{Action: "stop", GraceMS: 1500})
+			cancel()
+			client.Close()
+			stopped = stopErr == nil
+		}
+		if !stopped && host.VerifyProcess(rec.Child) == nil {
+			// Fall back to the verified child process group if the host control
+			// socket is unavailable, for example after a host crash.
+			_ = syscall.Kill(-rec.Child.PGID, syscall.SIGTERM)
+		}
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
 			if host.VerifyProcess(rec.Child) != nil {
@@ -173,7 +313,16 @@ func (m *SessionManager) AcknowledgeStop(ctx context.Context, nodeID, attemptID 
 			time.Sleep(25 * time.Millisecond)
 		}
 		if host.VerifyProcess(rec.Child) == nil {
-			_ = syscall.Kill(-rec.Child.PGID, syscall.SIGKILL)
+			if err := syscall.Kill(-rec.Child.PGID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return fmt.Errorf("force stop verified session child: %w", err)
+			}
+			deadline = time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) && host.VerifyProcess(rec.Child) == nil {
+				time.Sleep(25 * time.Millisecond)
+			}
+			if host.VerifyProcess(rec.Child) == nil {
+				return errors.New("verified session child did not stop after SIGKILL")
+			}
 		}
 	}
 

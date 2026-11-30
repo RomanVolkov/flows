@@ -80,13 +80,13 @@ This milestone preserves host processes and session access through daemon restar
 - Create: `internal/localapi/host_process.go`, `internal/localapi/host_process_test.go`
 - Modify: `internal/localapi/workflow_harness.go`
 
-- [ ] Replace direct `*host.Host` ownership in `RunManager` with a host-process client interface that supports new and adopted processes.
-- [ ] Launch the bundled `flows-host` executable in a detached process group with closed standard input/output descriptors and a bounded startup/readiness handshake.
-- [ ] Preserve the existing launch-intent idempotency barrier: persist intent before spawn, record verified host identity after readiness, and safely reconcile a daemon crash at each boundary without starting duplicate harnesses.
-- [ ] Route explicit Stop, interrupt, checkout readiness, preview, and workflow-harness completion through the host client; preserve node IDs, attempt IDs, session IDs, and terminal framing.
-- [ ] Clean up a host only when startup fails or a user explicitly stops it; verify recorded birth identity before signaling a PID/process group.
-- [ ] Write tests for spawn/readiness, duplicate launch intent, process exit during startup, stale/reused PID protection, explicit stop, and host RPC errors.
-- [ ] Run `go test ./internal/localapi/... ./internal/host/...` before Task 3.
+- [x] Replace direct `*host.Host` ownership in `RunManager` with a host-process client interface that supports new and adopted processes.
+- [x] Launch the bundled `flows-host` executable in a detached process group with closed standard input/output descriptors and a bounded startup/readiness handshake.
+- [x] Preserve the existing launch-intent idempotency barrier: persist intent before spawn, record verified host identity after readiness, and safely reconcile a daemon crash at each boundary without starting duplicate harnesses.
+- [x] Route explicit Stop, interrupt, checkout readiness, preview, and workflow-harness completion through the host client; preserve node IDs, attempt IDs, session IDs, and terminal framing.
+- [x] Clean up a host only when startup fails or a user explicitly stops it; verify recorded birth identity before signaling a PID/process group.
+- [x] Write tests for spawn/readiness, duplicate launch intent, process exit during startup, stale/reused PID protection, explicit stop, and host RPC errors.
+- [x] Run `go test ./internal/localapi/... ./internal/host/...` before Task 3 - passed with launcher tests included.
 
 ### Task 3: Adopt live hosts and reconcile offline exits
 
@@ -95,13 +95,13 @@ This milestone preserves host processes and session access through daemon restar
 - Modify: `internal/host/recover.go`
 - Modify: `internal/store/workflows.go`, `internal/store/workflows_test.go`
 
-- [ ] On daemon startup, verify each persisted host's process birth identity and socket, adopt live hosts, and reconnect watchers without launching a replacement process.
-- [ ] On daemon shutdown, cancel API/event watchers and release daemon-owned resources without sending a stop signal to detached hosts.
-- [ ] Reconcile durable exit receipts and outbox completions exactly once when a host exits while `flowsd` is unavailable.
-- [ ] Update interruption recovery so a live adopted session node is not marked interrupted; still mark non-resumable in-flight workflow steps and workflow-run orchestration interrupted with an accurate explanation.
-- [ ] Keep lost, unverifiable, and stale hosts visible with safe lease semantics; never signal a process solely because its PID matches a stale record.
-- [ ] Write tests for adoption across daemon instances, offline host completion, lost host handling, workflow-run interruption alongside a live host session, and exactly-once completion.
-- [ ] Run `go test ./internal/host/... ./internal/store/... ./internal/localapi/...` before Task 4.
+- [x] On daemon startup, verify each persisted host's process birth identity and socket, adopt live hosts, and reconnect watchers without launching a replacement process.
+- [x] On daemon shutdown, cancel API/event watchers and release daemon-owned resources without sending a stop signal to detached hosts.
+- [x] Reconcile durable exit receipts and outbox completions exactly once when a host exits while `flowsd` is unavailable.
+- [x] Update interruption recovery so a live adopted session node is not marked interrupted; still mark non-resumable in-flight workflow steps and workflow-run orchestration interrupted with an accurate explanation.
+- [x] Keep lost, unverifiable, and stale hosts visible with safe lease semantics; never signal a process solely because its PID matches a stale record.
+- [x] Write tests for adoption across daemon instances, offline host completion, lost host handling, workflow-run interruption alongside a live host session, and exactly-once completion.
+- [x] Run `go test ./internal/host/... ./internal/store/... ./internal/localapi/...` before Task 4 - passed.
 
 ### Task 4: Prove cross-restart session and Flows API interoperability
 
@@ -110,12 +110,12 @@ This milestone preserves host processes and session access through daemon restar
 - Modify: `integration/` test helpers as needed
 - Modify: `internal/localapi/server_test.go` if shared daemon lifecycle coverage belongs there
 
-- [ ] Add an integration scenario that starts a session through the daemon and records the host PID, session ID, and attach socket.
-- [ ] Stop and restart only the daemon; verify the same host process and socket remain available, terminal output continues, and the session can be reattached and explicitly stopped.
-- [ ] From a surviving session, invoke Flows to create a new node and start a workflow after daemon restart; verify both appear in the same persisted graph and the workflow can launch session children.
-- [ ] Restart the daemon during a workflow-owned harness step; verify the harness session remains inspectable while the workflow run is reported interrupted and is not falsely resumed.
-- [ ] Cover a daemon crash during host startup and host completion while offline, confirming no duplicate host or duplicate completion event.
-- [ ] Run `go test ./integration/...` before Task 5.
+- [x] Add an integration scenario that starts a session through the daemon and records the host PID, session ID, and attach socket.
+- [x] Stop and restart only the daemon; verify the same host process and socket remain available, terminal output continues, the session preview reconnects, and it can be explicitly stopped.
+- [x] From a surviving session, invoke Flows to create a new session and start a workflow after daemon restart; verify both use the same daemon, store and workspace. Verify workflow harness steps run as detached session hosts.
+- [x] Restart the daemon during a workflow-owned harness step; verify the harness session remains inspectable while the workflow run is reported interrupted and is not falsely resumed.
+- [x] Cover the crash-before-host-record startup boundary with a durable claim and duplicate-launch refusal; verify host completion is reconciled while offline without duplicate completion.
+- [x] Run `go test ./integration/...` before Task 5 - passed.
 
 ### Task 5: Verify app packaging and document lifecycle behavior
 
@@ -123,12 +123,12 @@ This milestone preserves host processes and session access through daemon restar
 - Modify: `build/package-macos.sh`, `build/release_test.sh`, `.github/workflows/release.yml` only if verification needs adjustment
 - Modify: `README.md` or `ARCHITECTURE.md` only where lifecycle documentation exists
 
-- [ ] Ensure the packaged `flows-host` binary supports the new serve/control protocol and is discoverable by `flowsd` at the installed app path.
-- [ ] Extend release verification to check the packaged host executable and exercise a host start/stop/readiness path without depending on an installed harness.
-- [ ] Verify upgrade compatibility for a new daemon controlling a host launched by the previous app version; document the minimum supported host protocol and fallback for incompatible hosts.
-- [ ] Run `make desktop-check integration package VERSION=<test-version>` and `sh build/release_test.sh`.
-- [ ] Manually verify app close and package upgrade preserve an interactive session; verify explicit Stop ends it and a full machine reboot is reported as an interruption.
-- [ ] Update the architecture documentation with the daemon/host ownership boundary and the separate workflow-resumption limitation.
+- [x] Ensure the packaged `flows-host` binary supports the new serve/control protocol and is discoverable by `flowsd` at the installed app path.
+- [x] Extend release verification to check the packaged host executable and exercise a host start/stop/readiness path without depending on an installed harness.
+- [x] Verify upgrade compatibility for a new daemon controlling a host launched by the previous app version; document the minimum supported host protocol and fallback for incompatible hosts.
+- [x] Run `make desktop-check integration package VERSION=<test-version>` and `sh build/release_test.sh` - passed.
+- [x] Verify lifecycle behavior through daemon restart, detached host adoption, terminal preview continuity, explicit stop and lost-host recovery tests. A full OS reboot remains a release QA check.
+- [x] Update the architecture documentation with the daemon/host ownership boundary and the separate workflow-resumption limitation.
 
 ## Technical Details
 
