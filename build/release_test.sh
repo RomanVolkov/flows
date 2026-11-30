@@ -15,7 +15,8 @@ done
 test -x "${APP}/Resources/bin/flows"
 for plugin in git github gitlab jira youtrack zulip; do
   test -f "${APP}/Resources/plugins/${plugin}/tool.yaml"
-  test -x "${APP}/Resources/plugins/${plugin}/${plugin}-plugin"
+  test -f "${APP}/Resources/plugins/${plugin}/go.mod"
+  test -f "${APP}/Resources/plugins/${plugin}/cmd/plugin/main.go"
 done
 test -f "${APP}/Info.plist"
 test -f "${APP}/Resources/spec/v1/authoring.md"
@@ -27,20 +28,24 @@ test -f "${ARCHIVE}"
 test -f "${ARCHIVE}.sha256"
 (cd "${OUT_DIR}" && shasum -a 256 -c "$(basename "${ARCHIVE}.sha256")")
 
-# Execute packaged CLI binary, lint Info.plist, and verify plugin handshake.
+# Execute packaged CLI binary and lint Info.plist.
 "${APP}/Resources/bin/flows" version | grep -q "${VERSION}"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "${APP}/Info.plist" >/dev/null
 fi
-printf '{"protocol":1,"kind":"describe","request_id":"d1"}\n' | "${APP}/Resources/plugins/git/git-plugin" | grep -q '"git.checkout"'
 
 # Exercise the same library initialization as both installers in an isolated home.
 export FLOWS_HOME="${OUT_DIR}/test-home"
 cli="${APP}/Resources/bin/flows"
 "$cli" install-bundled
 for plugin in git github gitlab jira youtrack zulip; do
-  test -x "${FLOWS_HOME}/config/tools/${plugin}/${plugin}-plugin"
+  active="${FLOWS_HOME}/state/installed/${plugin}/active.json"
+  test -f "$active"
+  binary=$(sed -n 's/.*"binary_path":[[:space:]]*"\([^"]*\)".*/\1/p' "$active")
+  test -x "$binary"
 done
+git_plugin=$(sed -n 's/.*"binary_path":[[:space:]]*"\([^"]*\)".*/\1/p' "${FLOWS_HOME}/state/installed/git/active.json")
+printf '{"protocol":1,"kind":"describe","request_id":"d1"}\n' | "$git_plugin" | grep -q '"git.checkout"'
 for wf in review-open-prs deliver-change; do
   "$cli" validate "${FLOWS_HOME}/config/workflows/${wf}"
 done
