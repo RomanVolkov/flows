@@ -79,7 +79,7 @@
  {:else if section==='environment'}
   <section><h3>Flows environment</h3><p class="hint">Values are stored in your macOS login Keychain and passed to harnesses and workflow tools launched by Flows. Changes apply to new runs.</p>
    {#if environmentNames.length}<div class="env-list" aria-label="Stored environment variables">{#each environmentNames as name (name)}<div class="env-item"><span class="mono">{name}</span><span class="env-secret" aria-label="Stored value">••••••••</span><button class="folder" disabled={busy} onclick={()=>removeEnvironment(name)}>Remove</button></div>{/each}</div>{:else}<p class="hint">No stored environment variables.</p>{/if}
-   <div class="env-form"><label>Variable name<input class="mono" bind:value={environmentName} placeholder="YOUTRACK_TOKEN" autocomplete="off" spellcheck="false"/></label><label>Value<input type="password" bind:value={environmentValue} placeholder="Secret value" autocomplete="new-password"/></label><button class="schedule-add" disabled={busy||!environmentName.trim()||!environmentValue} onclick={saveEnvironment}>Save variable</button></div>
+   <div class="env-form"><label>Variable name<input class="mono" bind:value={environmentName} placeholder="ENVIRONMENT_VARIABLE" autocomplete="off" spellcheck="false"/></label><label>Value<input type="password" bind:value={environmentValue} placeholder="Secret value" autocomplete="new-password"/></label><button class="schedule-add" disabled={busy||!environmentName.trim()||!environmentValue} onclick={saveEnvironment}>Save variable</button></div>
   </section>
  {:else}
   <section><h3>Scheduled workflows</h3><p class="hint">Run a workflow on a cron schedule with saved input values.</p>
