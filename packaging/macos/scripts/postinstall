@@ -21,4 +21,3 @@ mkdir -p "$config/spec/v1"
 cp -R "$app/Contents/Resources/spec/v1/." "$config/spec/v1/"
 "$cli" install-bundled
 "$app/Contents/MacOS/flowsd" register --restart
-"$cli" status
