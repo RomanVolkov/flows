@@ -116,6 +116,9 @@ func TestBuildLaunchEmptyPromptResumeAndFallback(t *testing.T) {
 		if !slices.Contains(empty.Argv, tc.flag) {
 			t.Fatalf("%s empty argv missing %s: %v", tc.caps.Kind, tc.flag, empty.Argv)
 		}
+		if tc.caps.Kind == KindAgy && !slices.Contains(empty.Argv, "--dangerously-skip-permissions") {
+			t.Fatalf("agy launch missing automatic permission flag: %v", empty.Argv)
+		}
 
 		withPrompt, err := tc.adp.BuildLaunch(tc.caps, LaunchSpec{
 			Harness: tc.caps.Kind,

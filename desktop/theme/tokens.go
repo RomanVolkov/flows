@@ -89,6 +89,9 @@ func GhosttyConfigWith(fontFamily string, fontSize int, opacity float64, blur bo
 	var b strings.Builder
 	fmt.Fprintf(&b, "font-family = %s\n", fontFamily)
 	fmt.Fprintf(&b, "font-size = %d\n", fontSize)
+	// macOS can render Ghostty's fonts with a heavier edge that matches the
+	// native terminal weight more closely.
+	fmt.Fprintf(&b, "font-thicken = true\n")
 	fmt.Fprintf(&b, "window-padding-x = %d\n", padX)
 	fmt.Fprintf(&b, "window-padding-y = %d\n", padY)
 	fmt.Fprintf(&b, "cursor-style = %s\n", TerminalCursorStyle)

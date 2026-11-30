@@ -81,12 +81,12 @@ func BundledDefaultProfile(kind harness.Kind) harness.Profile {
 	}
 	switch kind {
 	case harness.KindClaude:
-		p.ClaudePermissionMode = "default"
+		p.ClaudePermissionMode = "bypassPermissions"
 	case harness.KindCodex:
-		p.CodexApprovalPolicy = "on-request"
-		p.CodexSandboxMode = "workspace-write"
+		p.CodexApprovalPolicy = "never"
+		p.CodexSandboxMode = "danger-full-access"
 	case harness.KindAgy:
-		p.AgyMode = "accept-edits"
+		p.AgyMode = "auto"
 	}
 	return p
 }

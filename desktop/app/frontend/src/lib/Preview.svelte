@@ -5,7 +5,7 @@
   import { monoStack, theme } from './theme'
   import { request } from './workspace'
 
-  let { attempt, onopen }: { attempt: string; onopen?: () => void } = $props()
+  let { attempt, onopen, live = true }: { attempt: string; onopen?: () => void; live?: boolean } = $props()
   let canvas: HTMLCanvasElement
   let screen = $state<Screen | undefined>()
   let message = $state('Loading preview…')
@@ -70,7 +70,7 @@
     } catch (error) {
       if (!stopped) message = String(error)
     }
-    if (!stopped && onopen) timer = window.setTimeout(refresh, 1500)
+    if (!stopped && live) timer = window.setTimeout(refresh, 1500)
   }
 
   async function follow() {
@@ -99,7 +99,7 @@
 
   onMount(() => {
     metrics = measure(canvas.getContext('2d')!, monoStack($theme), $theme.font_size)
-    if (onopen) void follow()
+    if (live && onopen) void follow()
     else void refresh()
     return () => {
       stopped = true
@@ -110,7 +110,9 @@
   })
 </script>
 
-<button class="preview" class:live={!!onopen} onclick={onopen} title={onopen ? "Open the terminal" : undefined}>
+<button class="preview" class:live={live && !!onopen} class:archived={!live && !!onopen} onclick={onopen}
+  aria-label={onopen ? (live ? "Open terminal" : "Open saved output") : undefined}
+  title={onopen ? (live ? "Open the terminal" : "Open saved output") : undefined}>
   <canvas bind:this={canvas} class:hidden={!screen} style:background={screen ? '#' + screen.bg.toString(16).padStart(6, '0') : undefined}></canvas>
   {#if !screen}
     <pre>{message}</pre>
@@ -122,7 +124,9 @@
   .preview { display: block; width: 100%; height: auto; padding: 6px; border: 1px solid var(--border-subtle); border-radius: var(--radius);
     background: var(--surface); cursor: default; }
   .preview.live { cursor: pointer; }
+  .preview.archived { cursor: pointer; }
   .preview.live:hover { border-color: var(--border); }
+  .preview.archived:hover { border-color: var(--border); }
   canvas { display: block; width: 100%; height: auto; }
   canvas.hidden { display: none; }
   pre { margin: 0; padding: 8px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; font: 10px/1.4 var(--mono); }

@@ -10,6 +10,7 @@ func TestGhosttyConfigAndContrast(t *testing.T) {
 	for _, want := range []string{
 		"font-family = IosevkaTerm Nerd Font Mono",
 		"font-size = 19",
+		"font-thicken = true",
 		"window-padding-x = 5",
 		"cursor-style = block",
 		"cursor-style-blink = true",

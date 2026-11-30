@@ -98,6 +98,26 @@ test('requests a harness generated node title from the inspector', async ({ page
   })
 })
 
+test('clears an auto rename error when the selected node changes', async ({ page, launch }) => {
+  const graph = structuredClone(running)
+  graph.workspace.nodes!.push({ id: 'node-2', name: 'Follow up', kind: 'group', status: 'succeeded', run_id: 'run-1' })
+  await launch(graph)
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const request = app.Request
+    app.Request = async (action, payload) => {
+      if (action === 'autoRenameNode') throw new Error('Codex failed')
+      return request(action, payload)
+    }
+  })
+  await page.keyboard.press('ArrowRight')
+  await page.getByRole('button', { name: 'Auto rename with harness' }).click()
+  await expect(page.getByText('Error: Codex failed')).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('heading', { name: 'Follow up' })).toBeVisible()
+  await expect(page.getByText('Error: Codex failed')).toHaveCount(0)
+})
+
 test('opens saved output for a failed harness attempt without attaching it', async ({ page, launch }) => {
   const failed = structuredClone(running)
   failed.workspace.nodes![0].status = 'failed'
@@ -105,7 +125,7 @@ test('opens saved output for a failed harness attempt without attaching it', asy
   failed.sessions = []
   await launch(failed)
   await page.keyboard.press('ArrowRight')
-  await page.getByRole('button', { name: 'Open last output' }).click()
+  await page.getByRole('button', { name: 'Open saved output' }).click()
   const terminal = page.getByRole('dialog', { name: 'Review changes' })
   await expect(terminal.getByText('Saved output · read only')).toBeVisible()
   await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.some(c => c.action === 'attachScreen'))).toBe(false)

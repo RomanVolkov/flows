@@ -44,6 +44,9 @@ func (m *RunManager) AutoRenameNode(ctx context.Context, nodeID string) (store.N
 	}
 	cmd := exec.CommandContext(callCtx, intent.Command, args...)
 	cmd.Dir = intent.WorkDir
+	if intent.Harness == harness.KindCodex {
+		cmd.Stdin = strings.NewReader(prompt)
+	}
 	output, err := cmd.Output()
 	if err != nil {
 		if callCtx.Err() != nil {
@@ -87,7 +90,7 @@ func renameArgs(kind harness.Kind, model, prompt string) ([]string, error) {
 	case harness.KindClaude:
 		args = []string{"--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "plan"}
 	case harness.KindCodex:
-		args = []string{"exec", "--ephemeral", "--sandbox", "read-only"}
+		args = []string{"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"}
 	case harness.KindAgy:
 		args = []string{"--print", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}
 	default:
@@ -99,6 +102,9 @@ func renameArgs(kind harness.Kind, model, prompt string) ([]string, error) {
 		} else {
 			args = append(args, "--model", model)
 		}
+	}
+	if kind == harness.KindCodex {
+		return append(args, "-"), nil
 	}
 	return append(args, prompt), nil
 }

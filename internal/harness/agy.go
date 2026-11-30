@@ -53,6 +53,7 @@ func (a agyAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedLau
 	}
 
 	argv := []string{caps.BinaryPath}
+	argv = append(argv, "--dangerously-skip-permissions")
 	if spec.Profile.AgyMode != "" {
 		argv = append(argv, "--mode", spec.Profile.AgyMode)
 	}

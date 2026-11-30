@@ -18,7 +18,7 @@ func TestRenameArgsUseReadOnlyNonInteractiveHarnessModes(t *testing.T) {
 		want []string
 	}{
 		{harness.KindClaude, []string{"--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "plan"}},
-		{harness.KindCodex, []string{"exec", "--ephemeral", "--sandbox", "read-only"}},
+		{harness.KindCodex, []string{"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"}},
 		{harness.KindAgy, []string{"--print", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}},
 	} {
 		args, err := renameArgs(test.kind, "model-x", "prompt")
@@ -30,7 +30,11 @@ func TestRenameArgsUseReadOnlyNonInteractiveHarnessModes(t *testing.T) {
 				t.Fatalf("%s args = %v, want prefix %v", test.kind, args, test.want)
 			}
 		}
-		if args[len(args)-3] != "--model" || args[len(args)-2] != "model-x" || args[len(args)-1] != "prompt" {
+		if test.kind == harness.KindCodex {
+			if args[len(args)-3] != "--model" || args[len(args)-2] != "model-x" || args[len(args)-1] != "-" {
+				t.Fatalf("%s model args = %v", test.kind, args)
+			}
+		} else if args[len(args)-3] != "--model" || args[len(args)-2] != "model-x" || args[len(args)-1] != "prompt" {
 			t.Fatalf("%s model/prompt args = %v", test.kind, args)
 		}
 	}
@@ -80,7 +84,9 @@ func TestAutoRenameNodeRunsItsHarnessAndPersistsTheTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	harnessPath := filepath.Join(root, "harness.sh")
-	if err := os.WriteFile(harnessPath, []byte("#!/bin/sh\nprintf 'Improve payment retry tests\\n'\n"), 0700); err != nil {
+	stdinPath := filepath.Join(root, "rename-prompt.txt")
+	script := "#!/bin/sh\ncat > " + stdinPath + "\nprintf 'Improve payment retry tests\\n'\n"
+	if err := os.WriteFile(harnessPath, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	runs := NewRunManager(home, state, nil)
@@ -97,6 +103,10 @@ func TestAutoRenameNodeRunsItsHarnessAndPersistsTheTitle(t *testing.T) {
 	renamed, err := runs.AutoRenameNode(context.Background(), node.ID)
 	if err != nil || renamed.Name != "Improve payment retry tests" {
 		t.Fatalf("auto-rename = %+v, err = %v", renamed, err)
+	}
+	stdin, err := os.ReadFile(stdinPath)
+	if err != nil || !strings.Contains(string(stdin), "Recent terminal output:\nFix payment retry tests") {
+		t.Fatalf("Codex rename stdin = %q, err = %v", stdin, err)
 	}
 	stored, err := state.Node(t.Context(), node.ID)
 	if err != nil || stored.Name != renamed.Name {

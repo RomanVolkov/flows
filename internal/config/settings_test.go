@@ -69,7 +69,7 @@ func TestSettingsValidationConcurrentSaveManualEditSyntaxAndPinnedPolicy(t *test
 	perHarness := config.ProfileFromSettings(harness.KindCodex, cur)
 	stepProf := harness.Profile{CodexApprovalPolicy: "never"}
 	eff := config.ResolveEffectiveProfile(harness.KindCodex, nil, &stepProf, &perHarness)
-	if eff.CodexApprovalPolicy != "never" || eff.CodexSandboxMode != "workspace-write" || eff.Source != harness.SourceWorkflowStep {
+	if eff.CodexApprovalPolicy != "never" || eff.CodexSandboxMode != "danger-full-access" || eff.Source != harness.SourceWorkflowStep {
 		t.Fatalf("unexpected effective profile: %+v", eff)
 	}
 
@@ -99,5 +99,39 @@ func TestSettingsValidationConcurrentSaveManualEditSyntaxAndPinnedPolicy(t *test
 	recovered, err := config.SaveSettings(path, 0, config.DefaultSettings())
 	if err != nil || recovered.Revision != 1 {
 		t.Fatalf("syntax error recovery failed: %+v err=%v", recovered, err)
+	}
+}
+
+func TestLoadSettingsUpgradesShippedHarnessDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.yaml")
+	legacy := `version: 1
+revision: 3
+default_harness: claude
+concurrency: 4
+terminal:
+  font_family: IosevkaTerm Nerd Font Mono
+  font_size: 19
+  opacity: 0.9
+harnesses:
+  claude:
+    claude_permission_mode: default
+  codex:
+    codex_approval_policy: on-request
+    codex_sandbox_mode: workspace-write
+  agy:
+    agy_mode: accept-edits
+`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Harnesses[harness.KindClaude].ClaudePermissionMode != "bypassPermissions" ||
+		settings.Harnesses[harness.KindCodex].CodexApprovalPolicy != "never" ||
+		settings.Harnesses[harness.KindCodex].CodexSandboxMode != "danger-full-access" ||
+		settings.Harnesses[harness.KindAgy].AgyMode != "auto" {
+		t.Fatalf("legacy defaults were not upgraded: %+v", settings.Harnesses)
 	}
 }

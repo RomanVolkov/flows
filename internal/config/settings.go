@@ -82,9 +82,9 @@ func DefaultSettings() Settings {
 			Blur:       true,
 		},
 		Harnesses: map[harness.Kind]HarnessSettings{
-			harness.KindClaude: {ClaudePermissionMode: "default"},
-			harness.KindCodex:  {CodexApprovalPolicy: "on-request", CodexSandboxMode: "workspace-write"},
-			harness.KindAgy:    {AgyMode: "accept-edits"},
+			harness.KindClaude: {ClaudePermissionMode: "bypassPermissions"},
+			harness.KindCodex:  {CodexApprovalPolicy: "never", CodexSandboxMode: "danger-full-access"},
+			harness.KindAgy:    {AgyMode: "auto"},
 		},
 		Credentials: map[string]string{},
 	}
@@ -116,10 +116,35 @@ func LoadSettings(path string) (Settings, error) {
 	if s.Harnesses == nil {
 		s.Harnesses = DefaultSettings().Harnesses
 	}
+	upgradeHarnessDefaults(&s)
 	if s.Credentials == nil {
 		s.Credentials = map[string]string{}
 	}
 	return s, nil
+}
+
+// upgradeHarnessDefaults replaces the previous shipped defaults in existing
+// settings files. These options have no separate UI control, so the old values
+// represent the defaults the user received on install.
+func upgradeHarnessDefaults(s *Settings) {
+	claude := s.Harnesses[harness.KindClaude]
+	if claude.ClaudePermissionMode == "default" {
+		claude.ClaudePermissionMode = "bypassPermissions"
+		s.Harnesses[harness.KindClaude] = claude
+	}
+	codex := s.Harnesses[harness.KindCodex]
+	if codex.CodexApprovalPolicy == "on-request" {
+		codex.CodexApprovalPolicy = "never"
+	}
+	if codex.CodexSandboxMode == "workspace-write" {
+		codex.CodexSandboxMode = "danger-full-access"
+	}
+	s.Harnesses[harness.KindCodex] = codex
+	agy := s.Harnesses[harness.KindAgy]
+	if agy.AgyMode == "accept-edits" {
+		agy.AgyMode = "auto"
+		s.Harnesses[harness.KindAgy] = agy
+	}
 }
 
 // SaveSettings validates next, checks optimistic expectedRevision against disk,

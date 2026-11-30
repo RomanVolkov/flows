@@ -68,7 +68,7 @@
  </nav><main class="settings-content">
  {#if section==='general'}
   {#if value}
-   <section><h3>Harnesses</h3><p class="hint">Available harnesses are detected from this machine.</p>
+   <section><h3>Harnesses</h3><p class="hint">Harnesses run without per-action approval and can change files and execute commands. Available harnesses are detected from this machine.</p>
    {#if available.length}<div class="tabs">{#each available as item}<button class:on={item.id===value.default_harness} disabled={busy} title={item.version} onclick={()=>selectHarness(item.id)}>{item.id}</button>{/each}</div>{:else}<p class="hint">No supported harnesses were found.</p>{/if}</section>
    <section><h3>Terminal</h3><label class="opacity">Background opacity <span class="mono">{Math.round(value.terminal.opacity*100)}%</span><input type="range" min="0.45" max="1" step="0.05" bind:value={value.terminal.opacity} disabled={busy} oninput={previewOpacity} onchange={saveOpacity}/></label></section>
    <section><h3>Workflows and tools</h3><p class="hint">Changes in these folders are picked up without restarting Flows.</p>
