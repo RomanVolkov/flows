@@ -10,6 +10,7 @@ export interface Node {
   title: string
   named?: boolean // a person gave the title
   state: State
+  status?: string
   label?: string
   detail?: string
   outputs?: Record<string, unknown>

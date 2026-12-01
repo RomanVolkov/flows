@@ -19,6 +19,7 @@
         ['Space + drag', 'Pan view'],
         ['⌘ + scroll', 'Zoom view'],
         ['⌘ A', 'Select all nodes'],
+        ['⌘ X', 'Remove finished graphs'],
         ['⌘ ⌫', 'Remove selected nodes'],
         ['R', 'Reset selected node positions'],
         ['Esc', 'Clear selection'],

@@ -63,6 +63,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
     runWorkflow: { node_id: 'node-1', run_id: 'run-1', status: 'ready' },
     autoRenameNode: { id: 'node-1', name: 'Review payment retry logic' },
     newSession: { node_id: 'node-1' },
+    removeNode: {},
   }
   function frame(kind: number, payload: unknown) {
     return { kind, data: JSON.stringify(payload) }

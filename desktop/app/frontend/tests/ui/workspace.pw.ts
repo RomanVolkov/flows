@@ -25,6 +25,26 @@ test('shows concise tool output in the selected node inspector', async ({ page, 
   await expect(output).not.toContainText('verbose output omitted')
 })
 
+test('removes only fully succeeded or skipped graphs with Cmd+X', async ({ page, launch }) => {
+  const snapshot = structuredClone(running)
+  snapshot.workspace.nodes = [
+    { id: 'finished-root', name: 'Finished workflow', kind: 'workflow', status: 'succeeded', run_id: 'finished-run' },
+    { id: 'finished-step', name: 'Fetch ticket', kind: 'tool', status: 'succeeded', run_id: 'finished-run', parent_id: 'finished-root' },
+    { id: 'skipped-step', name: 'Notify', kind: 'tool', status: 'skipped', run_id: 'finished-run', parent_id: 'finished-root' },
+    { id: 'active-root', name: 'Still running', kind: 'workflow', status: 'running', run_id: 'active-run' },
+  ]
+  snapshot.workspace.attempts = []
+  snapshot.sessions = []
+  await launch(snapshot)
+  await page.keyboard.press('Meta+x')
+  const dialog = page.getByRole('dialog', { name: 'Remove' })
+  await expect(dialog).toContainText('1 finished graph and 2 descendants')
+  await dialog.getByRole('button', { name: 'Remove' }).click()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.filter(c => c.action === 'removeNode'))).toEqual([
+    { action: 'removeNode', args: ['finished-root'] },
+  ])
+})
+
 test('opens keyboard shortcut help from the toolbar and keyboard', async ({ page, launch }) => {
   await launch()
   await page.getByRole('button', { name: 'Keyboard shortcuts' }).click()

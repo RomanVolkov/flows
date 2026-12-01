@@ -45,6 +45,27 @@
  }
  function inspect(attempt:string,agent:string){term={id:attempt,title:graph.nodes.get(selected??'')?.title??'Session output',agent,history:true}}
  function closeTerminal(){term=undefined;requestAnimationFrame(()=>document.querySelector<HTMLCanvasElement>('.canvas canvas')?.focus())}
+ function finishedGraphRoots(){
+   return roots(graph,[...graph.nodes.keys()]).filter(root=>{
+     const pending=[root]
+     const seen=new Set<string>()
+     while(pending.length){
+       const id=pending.pop()!
+       if(seen.has(id))continue
+       seen.add(id)
+       const node=graph.nodes.get(id)
+       if(!node||!['succeeded','skipped'].includes(node.status??''))return false
+       for(const child of graph.nodes.values())if(child.parent===id)pending.push(child.id)
+     }
+     return seen.size>0
+   })
+ }
+ function removeFinishedGraphs(){
+   const ids=finishedGraphRoots()
+   if(!ids.length)return
+   askRemove(ids)
+   if(removing)removing={...removing,title:`${ids.length} finished graph${ids.length===1?'':'s'}`}
+ }
  function shortcut(e:KeyboardEvent) {
    const target=e.target instanceof HTMLElement?e.target:undefined
    if (e.defaultPrevented || target?.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -56,6 +77,7 @@
    if (!e.metaKey || e.defaultPrevented || term || creating || removing || document.querySelector('[role="dialog"], dialog[open]')) return
    if (e.key === '.') settingsOpen = true
    else if (e.key.toLowerCase() === 'n') creating = true
+   else if (e.key.toLowerCase() === 'x') { e.preventDefault(); removeFinishedGraphs(); return }
    else if (e.key === 'Enter' && selected && !(e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]'))) attach(selected)
    else return
    e.preventDefault()
