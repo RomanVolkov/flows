@@ -48,6 +48,7 @@
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "Instrument Sans", -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --radius: 8px;
+  --workspace-panel-space: 8px;
   --fast: 0.15s;
 }
 

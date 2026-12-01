@@ -48,7 +48,7 @@
 </aside>
 
 <style>
-  aside { width: 440px; flex: none; margin: 8px 8px 8px 0; padding: 14px; overflow: auto; background: var(--elevated);
+  aside { width: 440px; flex: none; padding: 14px; overflow: auto; background: var(--elevated);
     border: 1px solid var(--border-subtle); border-radius: var(--radius); font-size: 13px; }
   h2 { font: 600 15px var(--sans); letter-spacing: -0.01em; }
   h3 { margin: 18px 0 6px; }

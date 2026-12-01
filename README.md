@@ -15,11 +15,12 @@ agent's terminal during the run.
 ## What you can do
 
 - **Work with coding agents.** Start Claude Code, Codex, or Antigravity CLI (`agy`) in a local repository
-  and open their terminals from the canvas.
+  and open their terminals from the canvas. New sessions keep running when Flows or its daemon restarts.
 - **Run repeatable workflows.** Combine commands, reusable tools, and agent prompts. Start work as
-  prerequisites finish, run a step for each item in a list, or wait for a condition.
+  prerequisites finish, run a step for each item in a list, or wait for a condition. Schedule workflows
+  with saved input values to run periodically.
 - **Decide when a workflow can proceed.** Add a question or approval before the next step. Inspect
-  failures and interrupted runs on the canvas.
+  failures and interrupted runs on the canvas. Tool nodes can show a concise summary of their results.
 - **Create your own workflows and tools.** Describe the idea in a guided conversation. Review which
   tools to reuse, which to build, and what to assign to agents before approving implementation.
   Import existing packages and see validation issues in Settings.
@@ -50,7 +51,7 @@ If you installed through Homebrew, update with `brew update && brew upgrade --ca
 
 | Workflow | What it does |
 | --- | --- |
-| **Review open PRs** | Finds open GitHub pull requests or GitLab merge requests and runs an agent review for each. Set up `gh` or `glab` for the provider you use. |
+| **Review open PRs** | Finds GitHub pull requests assigned to you and starts an independent agent review for each. Set up `gh` and authenticate it with GitHub. |
 | **Deliver change** | Takes a change request, proposes task groups for approval, and has agents draft and review plans. |
 | **Validate package** | Checks a folder containing a workflow or tool manifest for configuration errors and missing dependencies. |
 

@@ -92,8 +92,8 @@
     padding: 0 8px 0 82px; }
   .kbd { opacity: 0.6; margin-left: 6px; font-size: 11px; }
   .shortcuts-toggle { width: 30px; padding: 0; justify-content: center; font-size: 14px; }
-  .main { flex: 1; min-height: 0; display: flex; }
-  .canvas { flex: 1; min-width: 0; overflow: hidden; margin: 8px; border-radius: var(--radius);
+  .main { flex: 1; min-height: 0; display: flex; gap: var(--workspace-panel-space); padding: var(--workspace-panel-space); }
+  .canvas { flex: 1; min-width: 0; overflow: hidden; border-radius: var(--radius);
     border: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-solid) 60%, transparent); }
   .banner { margin: 8px 8px 0; padding: 6px 12px; border-radius: var(--radius); font: 12px var(--mono);
     color: var(--state-blocked); border: 1px solid color-mix(in srgb, var(--state-blocked) 40%, transparent);
