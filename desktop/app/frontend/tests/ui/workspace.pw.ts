@@ -145,7 +145,7 @@ test('requests a harness generated node title from the inspector', async ({ page
   })
 })
 
-test('clears an auto rename error when the selected node changes', async ({ page, launch }) => {
+test('keeps auto rename errors attached to their node', async ({ page, launch }) => {
   const graph = structuredClone(running)
   graph.workspace.nodes!.push({ id: 'node-2', name: 'Follow up', kind: 'group', status: 'succeeded', run_id: 'run-1' })
   await launch(graph)
@@ -163,6 +163,23 @@ test('clears an auto rename error when the selected node changes', async ({ page
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('heading', { name: 'Follow up' })).toBeVisible()
   await expect(page.getByText('Error: Codex failed')).toHaveCount(0)
+})
+
+test('auto renames every harness in a multi-node selection', async ({ page, launch }) => {
+  const graph = structuredClone(running)
+  graph.workspace.nodes!.push({ id: 'node-2', name: 'Another session', kind: 'session', status: 'succeeded', run_id: 'run-1' })
+  graph.workspace.attempts!.push({ id: 'attempt-2', node_id: 'node-2', number: 1, status: 'succeeded', started_at: 2_000_000 })
+  await launch(graph)
+  await page.locator('.canvas canvas').focus()
+  await page.keyboard.press('Meta+a')
+  const selection = page.getByRole('complementary')
+  await expect(selection.getByRole('heading', { name: '2 nodes' })).toBeVisible()
+  const rename = selection.getByRole('button', { name: 'Auto rename 2' })
+  await rename.click()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.filter(c => c.action === 'autoRenameNode'))).toEqual([
+    { action: 'autoRenameNode', args: ['node-1'] },
+    { action: 'autoRenameNode', args: ['node-2'] },
+  ])
 })
 
 test('opens saved output for a failed harness attempt without attaching it', async ({ page, launch }) => {

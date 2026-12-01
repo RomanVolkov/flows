@@ -364,6 +364,16 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 	if intent.Harness == harness.KindAgy {
 		args, env = m.agyUsageLaunch(intent.AttemptID, args, env)
 	}
+	if len(env) == 0 {
+		env = os.Environ()
+	}
+	env = setEnvironment(env, "FLOWS_NODE_ID", intent.NodeID)
+	env = setEnvironment(env, "FLOWS_RUN_ID", intent.RunID)
+	env = setEnvironment(env, "FLOWS_ATTEMPT_ID", intent.AttemptID)
+	initialPrompt := intent.Prompt
+	if initialPrompt != "" {
+		initialPrompt += "\n\nFlows workflow launcher: use `flows workflow list` to discover workflows and `flows workflow run <id> --inputs-json '<json object>'` to start one. The launcher links it beneath this harness automatically."
+	}
 	cfg := host.Config{
 		SessionID:     intent.SessionID,
 		Harness:       string(intent.Harness),
@@ -374,7 +384,7 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 		Command:       intent.Command,
 		Args:          args,
 		Env:           env,
-		InitialPrompt: intent.Prompt,
+		InitialPrompt: initialPrompt,
 		InitialScreen: []byte(theme.TerminalOSC()),
 	}
 	binary, err := m.hostBinaryPath()
@@ -423,6 +433,17 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 		SocketPath: rec.SocketPath,
 		Status:     rec.Status,
 	}, nil
+}
+
+func setEnvironment(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
 }
 
 // WatchAdoptedHosts follows sessions that survived a daemon restart. Newly

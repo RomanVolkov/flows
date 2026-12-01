@@ -17,6 +17,7 @@ type ValidationReport struct {
 	Kind        PackageKind           `json:"kind,omitempty"`
 	ID          string                `json:"id,omitempty"`
 	Directory   string                `json:"directory"`
+	Summary     string                `json:"summary"`
 	Diagnostics []workflow.Diagnostic `json:"diagnostics"`
 }
 
@@ -31,9 +32,10 @@ func ValidateWithDependencies(ctx context.Context, home paths.Home, dir string) 
 	return validate(ctx, home, dir, true)
 }
 
-func validate(ctx context.Context, home paths.Home, dir string, checkDependencies bool) ValidationReport {
+func validate(ctx context.Context, home paths.Home, dir string, checkDependencies bool) (report ValidationReport) {
+	defer func() { report.Summary = validationSummary(report, checkDependencies) }()
 	absDir, err := filepath.Abs(dir)
-	report := ValidationReport{Directory: dir, Diagnostics: []workflow.Diagnostic{}}
+	report = ValidationReport{Directory: dir, Diagnostics: []workflow.Diagnostic{}}
 	if err != nil {
 		return invalid(report, "invalid_path", err.Error())
 	}
@@ -106,6 +108,31 @@ func validate(ctx context.Context, home paths.Home, dir string, checkDependencie
 		return report
 	}
 	return invalid(report, "manifest_not_found", "package directory must contain workflow.yaml or tool.yaml")
+}
+
+func validationSummary(report ValidationReport, dependencies bool) string {
+	name := string(report.Kind)
+	if name == "" {
+		name = "package"
+	}
+	if report.ID != "" {
+		name += " " + report.ID
+	}
+	if !report.Valid {
+		return fmt.Sprintf("Validation failed for %s with %d diagnostic(s).", name, len(report.Diagnostics))
+	}
+	checks := "package files, manifest syntax, workflow references, and operation compatibility"
+	if report.Kind == KindTool {
+		checks = "package files, tool manifest syntax, and operation definitions"
+	}
+	if dependencies {
+		if report.Kind == KindTool {
+			checks += "; required executables, credentials, and plugin build prerequisites"
+		} else {
+			checks += "; required executables, harnesses, credentials, and plugin build prerequisites"
+		}
+	}
+	return fmt.Sprintf("Validated %s: checked %s; all checks passed.", name, checks)
 }
 
 func invalid(report ValidationReport, code, message string) ValidationReport {

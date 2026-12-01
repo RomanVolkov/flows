@@ -34,6 +34,7 @@ type WorkflowEdge struct {
 
 type NewWorkflowRun struct {
 	RequestID, WorkflowID, Digest, SnapshotDigest, PackageDir, WorkDir string
+	ParentNodeID                                                       string
 	Inputs, Snapshot                                                   json.RawMessage
 	Steps                                                              []WorkflowStep
 	Edges                                                              []WorkflowEdge
@@ -71,6 +72,15 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, spec NewWorkflowRun) (Wor
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM definition_revisions WHERE definition_id=? AND digest=?", spec.WorkflowID, spec.SnapshotDigest).Scan(&revision); err != nil {
 			return err
 		}
+		if spec.ParentNodeID != "" {
+			var kind string
+			if err := tx.QueryRowContext(ctx, "SELECT kind FROM nodes WHERE id=?", spec.ParentNodeID).Scan(&kind); err != nil {
+				return fmt.Errorf("workflow parent node %q: %w", spec.ParentNodeID, err)
+			}
+			if kind != "session" {
+				return fmt.Errorf("workflow parent node %q is not a harness session", spec.ParentNodeID)
+			}
+		}
 		run = WorkflowRun{RequestID: spec.RequestID, RunID: rand.Text(), NodeID: rand.Text(), Status: Ready}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO run_roots(id,definition_revision_id,request_id,created_at) VALUES(?,?,?,?)", run.RunID, revision, spec.RequestID, tx.now); err != nil {
 			return err
@@ -79,12 +89,20 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, spec NewWorkflowRun) (Wor
 			return err
 		}
 		root := Node{ID: run.NodeID, RunID: run.RunID, Kind: "group", Name: spec.WorkflowID, Status: Ready}
-		if err := tx.insertWorkflowNode(ctx, root); err != nil {
+		root.CreatedAt, root.UpdatedAt = tx.now, tx.now
+		if _, err := tx.ExecContext(ctx, `INSERT INTO nodes(id,run_id,kind,name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
+			root.ID, root.RunID, root.Kind, root.Name, root.Status, tx.now, tx.now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workflow_runs(run_id,root_node_id,definition_revision_id,workflow_id,workflow_digest,package_dir,work_dir,inputs_json,snapshot_json,status,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, run.RunID, run.NodeID, revision, spec.WorkflowID, spec.Digest, spec.PackageDir, spec.WorkDir,
-			string(spec.Inputs), string(spec.Snapshot), run.Status, tx.now, tx.now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workflow_runs(run_id,root_node_id,definition_revision_id,workflow_id,workflow_digest,package_dir,work_dir,inputs_json,snapshot_json,status,created_at,updated_at,parent_node_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.RunID, run.NodeID, revision, spec.WorkflowID, spec.Digest, spec.PackageDir, spec.WorkDir,
+			string(spec.Inputs), string(spec.Snapshot), run.Status, tx.now, tx.now, nullableString(spec.ParentNodeID)); err != nil {
+			return err
+		}
+		if spec.ParentNodeID != "" {
+			root.ParentID = &spec.ParentNodeID
+		}
+		if err := tx.event(ctx, run.RunID, &root.ID, nil, "node_added", root); err != nil {
 			return err
 		}
 		if err := tx.addWorkflowSteps(ctx, run.RunID, run.NodeID, spec.Steps, spec.Edges); err != nil {
@@ -94,6 +112,13 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, spec NewWorkflowRun) (Wor
 		return tx.advanceGraph(ctx, run.RunID)
 	})
 	return run, created && err == nil, err
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func (s *Store) AddWorkflowSteps(ctx context.Context, runID, parent string, steps []WorkflowStep, edges []WorkflowEdge) error {

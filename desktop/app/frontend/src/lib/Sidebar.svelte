@@ -6,8 +6,10 @@
  import Preview from './Preview.svelte'
  import {Totals as fetchTotals} from './usage-api'
  import type {Totals} from './usage'
+ import {autoRenameNode,renameStates} from './rename-state'
  let {graph,selected,onattach,oninspect,onremove}:{graph:Graph;selected:string;onattach:(id:string)=>void;oninspect:(attempt:string,agent:string)=>void;onremove:(id:string)=>void}=$props()
  const node=$derived(graph.nodes.get(selected))
+ const renameState=$derived($renameStates[selected]??{busy:false})
  const outputText=$derived(typeof node?.outputs?.summary==='string'?node.outputs.summary:undefined)
  let totals=$state<Totals>(), error=$state(''), busy=$state(false)
  let question=$state<PendingQuestion>(), answer=$state('')
@@ -21,7 +23,7 @@
   try{await request('stopNode',selected)}catch(e){error=String(e)}finally{busy=false}
  }
  async function resume(){busy=true;error='';try{await request('resumeNode',selected)}catch(e){error=String(e)}finally{busy=false}}
- async function autoRename(){if(busy)return;busy=true;error='';try{await request('autoRenameNode',selected);window.go.main.App.Follow()}catch(e){error=String(e)}finally{busy=false}}
+ async function autoRename(){if(busy||renameState.busy)return;error='';await autoRenameNode(selected)}
  async function answerQuestion(value:string){
   if(!question||busy||!value.trim())return
   const id=question.id
@@ -45,7 +47,7 @@
  $effect(()=>{const id=selected;let gone=false;totals=undefined;fetchTotals('',id).then(t=>{if(!gone)totals=t},e=>{if(!gone)error=String(e)});return()=>{gone=true}})
 </script>
 <aside>{#if node}
- <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2>{#if node.kind==='session'&&sessions.some(s=>s.attempt)}<button class="quiet rename" aria-label="Auto rename with harness" title="Auto rename with harness" disabled={busy} onclick={autoRename}>✦</button>{/if}</header>
+ <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2>{#if node.kind==='session'&&sessions.some(s=>s.attempt)}<button class="rename" aria-label="Auto rename with harness" title="Auto rename with harness" disabled={busy||renameState.busy} onclick={autoRename}><span aria-hidden="true">✦</span> {renameState.busy?'Naming…':'Auto rename'}</button>{/if}</header>
  <p class="state mono">{node.state}{node.label?` · ${node.label}`:''}</p>
  <dl><dt class="label">kind</dt><dd class="mono">{node.kind}</dd>{#if node.flow}<dt class="label">workflow</dt><dd class="mono" use:copy>{node.flow}</dd>{/if}<dt class="label">id</dt><dd class="mono" use:copy>{node.id}</dd></dl>
  {#if node.detail}<pre class="block">{node.detail}</pre>{/if}
@@ -79,7 +81,7 @@
   {#if sessions[sessions.length-1].attempt}<h3 class="label">Screen</h3>{#key sessions.at(-1)!.attempt + ":" + (sessions.at(-1)!.exit == null)}<Preview attempt={sessions.at(-1)!.attempt!} live={sessions.at(-1)!.exit==null} onopen={sessions.at(-1)!.exit == null ? ()=>onattach(selected) : ()=>oninspect(sessions.at(-1)!.attempt!,sessions.at(-1)!.agent)}/>{/key}{/if}
  {/if}
  {#if totals?.requests}<h3 class="label">Usage</h3><TotalsView t={totals}/>{/if}
- {#if error}<p class="error">{error}</p>{/if}
+ {#if error}<p class="error">{error}</p>{/if}{#if renameState.error}<p class="error" role="alert">{renameState.error}</p>{/if}
  {:else}<p class="hint label">Select a node</p>{/if}</aside>
 <style>
  .question{display:grid;gap:8px;padding:10px;margin:10px 0;border:1px solid var(--border);border-radius:var(--radius)}
@@ -87,7 +89,7 @@
  .question p{white-space:pre-wrap;margin:0}.question-actions{display:flex;flex-wrap:wrap;gap:5px}.question-actions input{min-width:0;flex:1}
 
  aside{width:440px;flex:none;padding:14px;overflow:auto;background:var(--elevated);border:1px solid var(--border-subtle);border-radius:var(--radius);font-size:13px}
- header{display:flex;align-items:center;gap:10px}h2{flex:1;font:600 15px var(--sans);overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;flex:none}.rename{width:28px;height:28px;flex:none;padding:0;justify-content:center;color:var(--text-3);font-size:16px}.rename:hover{color:var(--accent)}
+ header{display:flex;align-items:center;gap:10px}h2{flex:1;font:600 15px var(--sans);overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;flex:none}.rename{height:30px;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0 9px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:var(--radius);background:var(--accent-glow);color:var(--accent);font:600 11px var(--sans);white-space:nowrap;cursor:pointer}.rename:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 18%,var(--surface));border-color:var(--accent)}.rename:disabled{opacity:.55;cursor:default}
  .state{margin:4px 0 0 18px;color:var(--text-2);font-size:12px}dl{display:grid;grid-template-columns:3.5rem 1fr;gap:4px 10px;margin:14px 0;align-items:baseline}dd{overflow-wrap:anywhere;color:var(--text-2);font-size:12px}
  h3{margin:18px 0 6px}.block{white-space:pre-wrap;background:var(--surface);border:1px solid var(--border-subtle);padding:8px 10px;border-radius:var(--radius);font:12px/1.5 var(--mono);color:var(--text-2)}
  .edge{color:var(--text-3);font-size:12px;margin:4px 0}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.error{color:var(--danger);font-size:12px}.hint{margin-top:8px}

@@ -96,7 +96,8 @@ func (r *workflowRunner) prepareLaunch(req workflowLaunchRequest) (store.NewWork
 	}
 	spec := store.NewWorkflowRun{RequestID: req.RequestID, WorkflowID: def.ID, Digest: entry.Digest, SnapshotDigest: fmt.Sprintf("%x", sha256.Sum256(data)),
 		PackageDir: entry.Path, WorkDir: dir, Inputs: inputData, Snapshot: data,
-		Steps: graphSteps(snapshot, ""), Edges: graphEdges(snapshot)}
+		ParentNodeID: req.ParentNodeID,
+		Steps:        graphSteps(snapshot, ""), Edges: graphEdges(snapshot)}
 	if !currentPackage(w, entry) {
 		return store.NewWorkflowRun{}, nil, errStaleWorkflow
 	}
@@ -371,6 +372,9 @@ func (r *workflowRunner) invokeWorkflowStep(ctx context.Context, run store.Workf
 		}
 		result, err := builtin.RunCommand(ctx, builtin.CommandSpec{Executable: command, Args: args, WorkDir: dir, Timeout: timeout})
 		out := map[string]any{"exit_code": result.ExitCode, "stdout": result.Stdout, "stderr": result.Stderr}
+		if with["summary_output"] == true {
+			out["summary"] = strings.TrimSpace(result.Stdout)
+		}
 		if err != nil && with["command"] == "flows" && len(args) > 0 && args[0] == "validate" {
 			if detail := strings.TrimSpace(result.Stderr); detail != "" {
 				err = fmt.Errorf("%w: %s", err, detail)

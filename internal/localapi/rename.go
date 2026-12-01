@@ -93,7 +93,7 @@ func renameArgs(kind harness.Kind, model, prompt string) ([]string, error) {
 	case harness.KindCodex:
 		args = []string{"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"}
 	case harness.KindAgy:
-		args = []string{"--print", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}
+		args = []string{"--print=" + prompt, "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}
 	default:
 		return nil, fmt.Errorf("unsupported harness for title generation: %q", kind)
 	}
@@ -106,6 +106,9 @@ func renameArgs(kind harness.Kind, model, prompt string) ([]string, error) {
 	}
 	if kind == harness.KindCodex {
 		return append(args, "-"), nil
+	}
+	if kind == harness.KindAgy {
+		return args, nil
 	}
 	return append(args, prompt), nil
 }

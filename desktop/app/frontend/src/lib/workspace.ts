@@ -30,7 +30,7 @@ export interface WorkflowSummary {
   form:{fields:WorkflowField[]}
 }
 export interface RunWorkflowRequest {
-  request_id:string; workflow_id:string; expected_digest:string; work_dir?:string; inputs:Record<string,unknown>
+  request_id:string; workflow_id:string; expected_digest:string; work_dir?:string; parent_node_id?:string; inputs:Record<string,unknown>
 }
 export interface RunWorkflowResponse {
   node_id:string; run_id:string; status:string

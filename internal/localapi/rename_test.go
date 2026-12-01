@@ -19,7 +19,7 @@ func TestRenameArgsUseReadOnlyNonInteractiveHarnessModes(t *testing.T) {
 	}{
 		{harness.KindClaude, []string{"--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "plan"}},
 		{harness.KindCodex, []string{"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"}},
-		{harness.KindAgy, []string{"--print", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}},
+		{harness.KindAgy, []string{"--print=prompt", "--output-format", "text", "--mode", "plan", "--disable-slash-commands"}},
 	} {
 		args, err := renameArgs(test.kind, "model-x", "prompt")
 		if err != nil {
@@ -33,6 +33,10 @@ func TestRenameArgsUseReadOnlyNonInteractiveHarnessModes(t *testing.T) {
 		if test.kind == harness.KindCodex {
 			if args[len(args)-3] != "--model" || args[len(args)-2] != "model-x" || args[len(args)-1] != "-" {
 				t.Fatalf("%s model args = %v", test.kind, args)
+			}
+		} else if test.kind == harness.KindAgy {
+			if args[len(args)-2] != "--model" || args[len(args)-1] != "model-x" || args[0] != "--print=prompt" {
+				t.Fatalf("%s model/prompt args = %v", test.kind, args)
 			}
 		} else if args[len(args)-3] != "--model" || args[len(args)-2] != "model-x" || args[len(args)-1] != "prompt" {
 			t.Fatalf("%s model/prompt args = %v", test.kind, args)

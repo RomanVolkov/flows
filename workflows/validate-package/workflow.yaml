@@ -11,6 +11,8 @@ nodes:
     uses: core.command
     with:
       command: flows
-      args: [validate, "${{ inputs.directory }}", --check-dependencies]
+      args: [validate, "${{ inputs.directory }}", --check-dependencies, --summary]
+      summary_output: true
 outputs:
   exit_code: ${{ nodes.validate.outputs.exit_code }}
+  summary: ${{ nodes.validate.outputs.stdout }}

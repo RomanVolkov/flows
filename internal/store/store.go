@@ -18,7 +18,7 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 type Store struct {
 	db *sql.DB
@@ -123,6 +123,18 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=5"); err != nil {
+			return err
+		}
+	}
+	if version < 6 {
+		script, err := migrations.ReadFile("migrations/006_workflow_parent.sql")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, string(script)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=6"); err != nil {
 			return err
 		}
 	}

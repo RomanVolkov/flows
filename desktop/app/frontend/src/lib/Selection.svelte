@@ -4,7 +4,8 @@
  import TotalsView from './TotalsView.svelte'
  import {sum,type Totals} from './usage'
  import {roots} from './canvas/select'
- import {request} from './workspace'
+import {request} from './workspace'
+import {autoRenameNode,renameStates} from './rename-state'
  let {graph,ids,onpick,onremove}:{graph:Graph;ids:string[];onpick:(id:string)=>void;onremove:(ids:string[])=>void}=$props()
  const nodes=$derived(ids.map(id=>graph.nodes.get(id)).filter(n=>!!n))
  const order:State[]=['blocked','running','starting','watching','pending','failed','stopped','done']
@@ -16,6 +17,9 @@
  $effect(()=>{const selected=[...ids];let stop=false;totals=undefined;Promise.all(selected.map(id=>fetchTotals('',id))).then(list=>{if(!stop)totals=sum(list)},()=>{if(!stop)totals=undefined});return()=>{stop=true}})
 
  const top=$derived(roots(graph,ids))
+ const renameable=$derived(nodes.filter(n=>n.kind==='session'))
+ const renamingCount=$derived(renameable.filter(n=>$renameStates[n.id]?.busy).length)
+ async function autoRenameSelected(){await Promise.all(renameable.filter(n=>!$renameStates[n.id]?.busy).map(n=>autoRenameNode(n.id)))}
 </script>
 
 <aside>
@@ -27,6 +31,7 @@
   </ul>
   <div class="buttons">
     {#if stoppable.length}<button disabled={busy} onclick={stop}>Stop {stoppable.length}</button>{/if}
+    {#if renameable.length}<button class="rename" disabled={busy||renamingCount===renameable.length} onclick={autoRenameSelected}><span aria-hidden="true">✦</span> {renamingCount?`Naming ${renamingCount}…`:`Auto rename ${renameable.length}`}</button>{/if}
     <button disabled={busy} title="Remove them and everything under them (⌘⌫)" onclick={() => onremove(top)}>Remove {top.length}</button>
   </div>
   {#each errors as e}<p class="error mono">{e}</p>{/each}
@@ -42,6 +47,8 @@
       <li><button class="quiet" onclick={() => onpick(n.id)} title="Show only this one">
         <span class="dot" style:background="var(--state-{n.state})"></span><span class="t">{n.title || n.id}</span><span class="s mono">{n.state}</span>
       </button></li>
+      {#if $renameStates[n.id]?.busy}<li class="rename-progress">Naming with harness…</li>{/if}
+      {#if $renameStates[n.id]?.error}<li class="rename-error" role="alert">{n.title||n.id}: {$renameStates[n.id].error}</li>{/if}
     {/each}
   </ul>
   <p class="hint">shift-click adds or takes out · ⌘A picks all · Esc clears</p>
@@ -56,10 +63,13 @@
   .states li { display: flex; align-items: center; gap: 6px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .rename{height:30px;display:inline-flex;align-items:center;gap:5px;padding:0 9px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:var(--radius);background:var(--accent-glow);color:var(--accent);font:600 11px var(--sans);white-space:nowrap;cursor:pointer}.rename:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 18%,var(--surface));border-color:var(--accent)}.rename:disabled{opacity:.55;cursor:default}
   .error { color: var(--danger); font-size: 12px; margin-top: 6px; overflow-wrap: anywhere; }
   .nodes { list-style: none; display: flex; flex-direction: column; gap: 2px; }
   .nodes button { width: 100%; height: auto; min-height: 28px; display: flex; align-items: center; gap: 8px; text-align: left; }
   .nodes .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nodes .s { color: var(--text-3); font-size: 11px; }
+  .rename-error{color:var(--danger);font:11px/1.4 var(--mono);overflow-wrap:anywhere;padding:2px 8px 6px}
+  .rename-progress{color:var(--accent);font:11px/1.4 var(--mono);padding:2px 8px 6px}
   .hint { color: var(--text-3); font-size: 11px; margin-top: 12px; }
 </style>

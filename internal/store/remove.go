@@ -27,6 +27,10 @@ func (s *Store) RemoveSubtree(ctx context.Context, nodeID string) ([]string, err
 				UNION ALL
 				SELECT n.id, n.run_id, subtree.depth + 1
 				FROM nodes n JOIN subtree ON n.run_id = subtree.run_id AND n.parent_id = subtree.id
+				UNION ALL
+				SELECT n.id, n.run_id, subtree.depth + 1
+				FROM workflow_runs w JOIN subtree ON w.parent_node_id = subtree.id
+				JOIN nodes n ON n.id = w.root_node_id
 			)
 			SELECT id, run_id, depth FROM subtree ORDER BY depth DESC, id
 		`, nodeID)

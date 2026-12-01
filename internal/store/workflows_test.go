@@ -59,6 +59,45 @@ func TestWorkflowRunTransactionAndInterruption(t *testing.T) {
 	}
 }
 
+func TestWorkflowRootCanLinkToHarnessAcrossRuns(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	parentRun, err := s.CreateRun(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness, err := s.AddNode(ctx, NewNode{RunID: parentRun, Kind: "session", Name: "Claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, requestID := range []string{"child-one", "child-two"} {
+		spec := NewWorkflowRun{RequestID: requestID, WorkflowID: "external", Digest: "package", SnapshotDigest: requestID,
+			Inputs: []byte("{}"), Snapshot: []byte("{}"), ParentNodeID: harness.ID}
+		if _, created, err := s.CreateWorkflowRun(ctx, spec); err != nil || !created {
+			t.Fatalf("create linked workflow %s: created=%v err=%v", requestID, created, err)
+		}
+	}
+	view, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	children := 0
+	for _, node := range view.Nodes {
+		if node.Kind == "group" && node.ParentID != nil && *node.ParentID == harness.ID {
+			children++
+		}
+	}
+	if children != 2 {
+		t.Fatalf("linked workflow roots = %d, want 2: %+v", children, view.Nodes)
+	}
+	if _, err := s.RemoveSubtree(ctx, harness.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar[int](t, s.db, "SELECT count(*) FROM nodes WHERE kind='group'"); got != 0 {
+		t.Fatalf("linked workflow roots remain after deleting harness: %d", got)
+	}
+}
+
 func TestWorkflowStepOutputsAppearInWorkspaceSnapshot(t *testing.T) {
 	s := openTest(t)
 	ctx := t.Context()

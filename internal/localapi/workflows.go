@@ -15,6 +15,7 @@ type workflowLaunchRequest struct {
 	WorkflowID     string         `json:"workflow_id"`
 	ExpectedDigest string         `json:"expected_digest"`
 	WorkDir        string         `json:"work_dir"`
+	ParentNodeID   string         `json:"parent_node_id,omitempty"`
 	Inputs         map[string]any `json:"inputs"`
 }
 
@@ -77,6 +78,17 @@ func (r *workflowRunner) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_workflow_run", err.Error())
 		}
 		return
+	}
+	if input.ParentNodeID != "" {
+		parent, err := r.state.Node(ctx, input.ParentNodeID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && parent.Kind != "session") {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_workflow_parent", "parent_node_id must identify an existing harness session")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "parent_lookup_failed", err.Error())
+			return
+		}
 	}
 	run, created, err := r.state.CreateWorkflowRun(ctx, spec)
 	if err != nil {

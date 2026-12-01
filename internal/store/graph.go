@@ -157,10 +157,10 @@ type scanner interface {
 	Scan(...any) error
 }
 
-const nodeColumns = "id, run_id, parent_id, kind, name, status, wait_kind, wait_ref, wait_until, active_attempt_id, created_at, updated_at"
+const nodeColumns = "nodes.id, nodes.run_id, COALESCE(nodes.parent_id, (SELECT parent_node_id FROM workflow_runs WHERE root_node_id=nodes.id)), nodes.kind, nodes.name, nodes.status, nodes.wait_kind, nodes.wait_ref, nodes.wait_until, nodes.active_attempt_id, nodes.created_at, nodes.updated_at"
 
 func readNode(ctx context.Context, db queryer, id string) (Node, error) {
-	row := db.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id=?", id)
+	row := db.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE nodes.id=?", id)
 	return scanNode(row)
 }
 

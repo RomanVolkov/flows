@@ -68,4 +68,27 @@ nodes:
 	if err != nil || len(view.Runs) != 1 {
 		t.Fatalf("duplicate request created more than one run: %+v, %v", view, err)
 	}
+	parentRun, err := state.CreateRun(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := state.AddNode(ctx, store.NewNode{RunID: parentRun, Kind: "session", Name: "Harness"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := fmt.Sprintf(`{"request_id":"nested","workflow_id":"sample","expected_digest":%q,"parent_node_id":%q,"inputs":{"count":3}}`, digest, parent.ID)
+	resp := call(http.MethodPost, "/v1/workflows/run", nested)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("nested launch: got %d: %s", resp.Code, resp.Body)
+	}
+	view, err = state.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range view.Nodes {
+		if node.Kind == "group" && node.ParentID != nil && *node.ParentID == parent.ID {
+			return
+		}
+	}
+	t.Fatalf("workflow root was not linked to its harness: %+v", view.Nodes)
 }
