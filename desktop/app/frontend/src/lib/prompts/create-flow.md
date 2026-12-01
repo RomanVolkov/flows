@@ -13,6 +13,7 @@ Discover the trigger, input and unit of work, what counts as done, and where a p
 Use read-only catalog lookups during the interview when they can settle a question. Look up actual operation IDs with `flows catalog list --json` and inspect inputs and outputs with `flows catalog describe <operation-id> --json`. Identify any missing operation as a proposed tool.
 
 - Give repeatable API calls, status checks, event observation, filtering, and side effects to tool nodes. Reuse an available operation. Propose a separate reusable tool when the operation is missing. Record its input, output, and what happens on retry.
+- Every tool node should return a concise, human-readable `summary` output for the Flows inspector. Include useful identifiers and direct links when available (for example, the repository pulled or ticket fetched); report meaningful outcomes and counts. Keep raw logs, full API payloads, and verbose diagnostics out of `summary`; retain structured fields separately when downstream nodes need them.
 - Give judgment and code changes to agent nodes using `core.harness`. Specify what evidence each agent receives, which files or revision it may act on, the expected result, and how the next node can verify it.
 - Use workflow dependencies, conditions, fan-out or bounded watches to dispatch agents from tool results. Keep the trigger for a fix separate from the agent doing the fix.
 - For example, tools can list open PRs/MRs, fetch head and pipeline status, and observe unresolved comments. A new eligible comment on the current head can trigger a fix agent once per review item and revision. The review agent inspects the diff and returns findings with evidence. The fix agent receives the selected findings, edits the checkout and runs checks. Tools can then recheck the head and pipeline. Ask which of these steps belongs in this user's flow.
@@ -20,7 +21,7 @@ Use read-only catalog lookups during the interview when they can settle a questi
 
 ## Review the design before implementation
 
-When the interview is complete, show the workflow goal and a table with one row per node. Include the trigger and dependencies, who runs the node, inputs and outputs, and the completion or retry rule. Group the work explicitly:
+When the interview is complete, show the workflow goal and a table with one row per node. Include the trigger and dependencies, who runs the node, inputs and outputs (including the concise inspector `summary` for each tool node), and the completion or retry rule. Group the work explicitly:
 
 1. **Existing tools to reuse.** List each catalog operation ID, the node that calls it, and required CLIs, credentials, and provider access.
 2. **Tools to implement.** List each missing operation, its inputs and outputs, side effects, retry behavior, prerequisites, and a read-only or local check.

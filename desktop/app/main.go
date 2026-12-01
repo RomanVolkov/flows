@@ -19,8 +19,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/romanvolkov/flows/internal/builtin"
 	"github.com/romanvolkov/flows/internal/client"
 	"github.com/romanvolkov/flows/internal/command"
+	"github.com/romanvolkov/flows/internal/config"
 	"github.com/romanvolkov/flows/internal/host"
 	"github.com/romanvolkov/flows/internal/localapi"
 	"github.com/romanvolkov/flows/internal/paths"
@@ -36,15 +38,18 @@ import (
 var assets embed.FS
 
 type App struct {
-	terminals       sync.Map
-	nativeTerminals sync.Map
-	home            paths.Home
-	ctx             context.Context
-	mu              sync.Mutex
-	file            string
-	followMu        sync.Mutex
-	unfollow        context.CancelFunc
-	followID        uint64
+	terminals           sync.Map
+	nativeTerminals     sync.Map
+	home                paths.Home
+	ctx                 context.Context
+	mu                  sync.Mutex
+	file                string
+	followMu            sync.Mutex
+	unfollow            context.CancelFunc
+	followID            uint64
+	notificationMu      sync.Mutex
+	notifications       map[string]struct{}
+	notificationsSeeded bool
 }
 
 func (a *App) Version() string { return command.Version }
@@ -163,6 +168,8 @@ func (a *App) Request(action, payload string) (string, error) {
 	timeout := 12 * time.Second
 	if action == "autoRenameNode" {
 		timeout = 55 * time.Second
+	} else if action == "newSession" {
+		timeout = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -175,10 +182,19 @@ func (a *App) Request(action, payload string) (string, error) {
 	err = c.JSON(ctx, method, path, payload, &out)
 	if err == nil && action == "saveSettings" {
 		applyNativeTerminalConfig(a.nativeTerminalConfig())
+		if settings, loadErr := config.LoadSettings(a.home.Settings()); loadErr == nil && settings.Notifications.Enabled && settings.Notifications.DesktopAlerts {
+			requestDesktopNotificationPermission()
+		}
 	}
 	return string(out), err
 }
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	settings, err := config.LoadSettings(a.home.Settings())
+	if err == nil && settings.Notifications.Enabled && settings.Notifications.DesktopAlerts {
+		requestDesktopNotificationPermission()
+	}
+}
 
 func (a *App) shutdown(context.Context) {
 	a.nativeTerminals.Range(func(key, _ any) bool {
@@ -281,8 +297,47 @@ func (a *App) publishWorkspace(ctx context.Context, c *client.Client, view store
 		a.connection(false, err)
 		return
 	}
+	a.publishNotifications(ctx, c)
 	wailsruntime.EventsEmit(a.ctx, "flows:snapshot", workspaceState{Workspace: view, Sessions: sessions})
 	a.connection(true, nil)
+}
+
+func (a *App) publishNotifications(ctx context.Context, c *client.Client) {
+	var notifications []builtin.Notification
+	if err := c.JSON(ctx, http.MethodGet, "/v1/notifications", "", &notifications); err != nil {
+		return
+	}
+	a.notificationMu.Lock()
+	if a.notifications == nil {
+		a.notifications = make(map[string]struct{})
+	}
+	if !a.notificationsSeeded {
+		for _, notification := range notifications {
+			a.notifications[notification.ID] = struct{}{}
+		}
+		a.notificationsSeeded = true
+		a.notificationMu.Unlock()
+		return
+	}
+	var added []builtin.Notification
+	for _, notification := range notifications {
+		if _, ok := a.notifications[notification.ID]; ok {
+			continue
+		}
+		a.notifications[notification.ID] = struct{}{}
+		added = append(added, notification)
+	}
+	a.notificationMu.Unlock()
+	if len(added) == 0 {
+		return
+	}
+	settings, err := config.LoadSettings(a.home.Settings())
+	if err != nil || !settings.Notifications.Enabled || !settings.Notifications.DesktopAlerts {
+		return
+	}
+	for _, notification := range added {
+		showDesktopNotification(notification.Title, notification.Body, notification.DeepLink, settings.Notifications.Sound)
+	}
 }
 
 func (a *App) connection(ok bool, err error) {

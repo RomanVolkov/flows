@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/romanvolkov/flows/internal/harness"
+	"github.com/romanvolkov/flows/internal/host"
 	"github.com/romanvolkov/flows/internal/store"
 )
 
@@ -114,10 +115,22 @@ func (m *RunManager) sessionFrame(attempt string, intent LaunchIntent) (string, 
 	h := m.hosts[attempt]
 	m.mu.Unlock()
 	var data []byte
+	var record host.Record
 	if h != nil {
 		data = h.PreviewFrame()
+		if len(data) == 0 {
+			replay := h.Preview()
+			record = h.Record()
+			data, _ = host.RenderReplayFrame(replay, record.Cols, record.Rows)
+		}
 	} else {
-		data, _ = os.ReadFile(filepath.Join(m.home.State, "hosts", intent.SessionID, "screen.json"))
+		stateDir := filepath.Join(m.home.State, "hosts", intent.SessionID)
+		data, _ = os.ReadFile(filepath.Join(stateDir, "screen.json"))
+		if len(data) == 0 {
+			replay, _ := os.ReadFile(filepath.Join(stateDir, "snapshot.bin"))
+			record, _ = host.LoadRecord(stateDir)
+			data, _ = host.RenderReplayFrame(replay, record.Cols, record.Rows)
+		}
 	}
 	if len(data) == 0 {
 		return "", errors.New("session has no terminal output to use for a title")

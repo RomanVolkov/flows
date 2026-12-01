@@ -35,9 +35,12 @@ desktop: desktop-fonts libghostty $(FRONTEND)/node_modules/.package-lock.json
 	@npm --prefix $(FRONTEND) run build
 	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_SURFACE_ARCHIVE)" -framework AppKit -framework Carbon -framework CoreText -framework IOSurface -framework Metal -framework QuartzCore -framework UniformTypeIdentifiers -lc++' $(GO) build -tags 'desktop production' -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/Flows-desktop" ./desktop/app
 
-.PHONY: package-daemon
+.PHONY: package-daemon package-host
 package-daemon: libghostty
 	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_DIR)/lib/libghostty-vt.a"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flowsd-release" ./cmd/flowsd
+
+package-host: libghostty
+	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_DIR)/lib/libghostty-vt.a"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flows-host-release" ./cmd/flows-host
 
 package:
 	@VERSION="$(VERSION)" sh build/package-macos.sh

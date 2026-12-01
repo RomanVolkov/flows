@@ -45,7 +45,8 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
   }
 
   const responses: Record<string, unknown> = {
-    settings: { default_harness: 'codex', default_directory: '/repo',
+    settings: { revision: 1, default_harness: 'codex', default_directory: '/repo',
+      notifications: { enabled: true, desktop_alerts: true, sound: false },
       terminal: { font_family: 'IosevkaTerm Nerd Font Mono', font_size: 19, opacity: 0.9, blur: true } },
     harnesses: [{ id: 'codex', version: '1' }],
     usage: { requests: 0, uncached_input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
@@ -76,6 +77,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
     Follow() { emit('flows:snapshot', initial) },
     async Request(action: string, payload: string) {
       calls.push({ action, args: [payload] })
+      if (action === 'saveSettings') return JSON.stringify(JSON.parse(payload).settings)
       if (!(action in responses)) throw Error('Unexpected request: ' + action)
       return JSON.stringify(responses[action])
     },

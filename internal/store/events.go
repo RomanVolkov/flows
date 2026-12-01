@@ -88,6 +88,31 @@ func (s *Store) Snapshot(ctx context.Context) (Workspace, error) {
 			node.Detail = workflowUnknownOutcome
 		}
 	}
+	outputs, err := collect(ctx, tx, `SELECT node_id,outputs_json FROM workflow_steps WHERE outputs_json IS NOT NULL AND outputs_json<>'{}'
+		UNION ALL SELECT root_node_id,outputs_json FROM workflow_runs WHERE outputs_json IS NOT NULL AND outputs_json<>'{}'`,
+		func(row scanner) (struct {
+			id   string
+			data json.RawMessage
+		}, error) {
+			var output struct {
+				id   string
+				data json.RawMessage
+			}
+			var raw string
+			err := row.Scan(&output.id, &raw)
+			output.data = json.RawMessage(raw)
+			return output, err
+		})
+	if err != nil {
+		return Workspace{}, err
+	}
+	byOutput := make(map[string]json.RawMessage, len(outputs))
+	for _, output := range outputs {
+		byOutput[output.id] = output.data
+	}
+	for i := range view.Nodes {
+		view.Nodes[i].Outputs = byOutput[view.Nodes[i].ID]
+	}
 	view.Edges, err = collect(ctx, tx, `
 		SELECT id, run_id, from_id, to_id, milestone FROM edges ORDER BY run_id, id
 	`, func(row scanner) (Edge, error) {

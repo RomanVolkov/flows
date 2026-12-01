@@ -127,15 +127,22 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 		return LaunchIntent{}, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	// Idempotent check: if request_id already has a committed intent, return it.
+	m.mu.Lock()
 	if existing, err := m.loadIntent(m.intentByRequestPath(req.RequestID)); err == nil {
+		m.mu.Unlock()
 		return existing, nil
 	}
+	m.mu.Unlock()
 
 	cmd := req.Command
+	cloneDir := ""
+	keepClone := false
+	defer func() {
+		if cloneDir != "" && !keepClone {
+			_ = os.RemoveAll(cloneDir)
+		}
+	}()
 	if cmd == "" {
 		settings, err := config.LoadSettings(m.home.Settings())
 		if err != nil {
@@ -164,17 +171,25 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 				return LaunchIntent{}, err
 			}
 		} else {
-			if req.WorkDir == "~" {
-				req.WorkDir = m.home.Environment()["HOME"]
-			} else if tail, ok := strings.CutPrefix(req.WorkDir, "~/"); ok {
-				req.WorkDir = filepath.Join(m.home.Environment()["HOME"], tail)
-			}
-			fi, err := os.Stat(req.WorkDir)
-			if err != nil {
-				return LaunchIntent{}, err
-			}
-			if !filepath.IsAbs(req.WorkDir) || !fi.IsDir() {
-				return LaunchIntent{}, errors.New("choose an absolute working directory")
+			if isGitRemote(req.WorkDir) {
+				req.WorkDir, err = cloneRepository(ctx, m.home.State, req.WorkDir)
+				if err != nil {
+					return LaunchIntent{}, err
+				}
+				cloneDir = req.WorkDir
+			} else {
+				if req.WorkDir == "~" {
+					req.WorkDir = m.home.Environment()["HOME"]
+				} else if tail, ok := strings.CutPrefix(req.WorkDir, "~/"); ok {
+					req.WorkDir = filepath.Join(m.home.Environment()["HOME"], tail)
+				}
+				fi, err := os.Stat(req.WorkDir)
+				if err != nil {
+					return LaunchIntent{}, err
+				}
+				if !filepath.IsAbs(req.WorkDir) || !fi.IsDir() {
+					return LaunchIntent{}, errors.New("choose an absolute working directory")
+				}
 			}
 		}
 		resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt})
@@ -185,6 +200,11 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 		req.Args = append(resolved.Argv[1:], req.Args...)
 		req.Prompt = resolved.PTYPrompt
 		req.Profile = profile
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, err := m.loadIntent(m.intentByRequestPath(req.RequestID)); err == nil {
+		return existing, nil
 	}
 	runID, err := m.store.CreateRun(ctx, nil)
 	if err != nil {
@@ -224,6 +244,7 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 	if err := m.saveIntent(intent); err != nil {
 		return LaunchIntent{}, err
 	}
+	keepClone = true
 	return intent, nil
 }
 
@@ -743,17 +764,24 @@ func (m *RunManager) preview(w http.ResponseWriter, attempt string) {
 	m.mu.Unlock()
 	var data []byte
 	var frame []byte
+	var record host.Record
 	var err error
 	if h != nil {
 		data = h.Preview()
 		frame = h.PreviewFrame()
+		record = h.Record()
 	} else {
 		var intent LaunchIntent
 		intent, err = m.loadIntent(m.intentByAttemptPath(attempt))
 		if err == nil {
-			data, err = os.ReadFile(filepath.Join(m.home.State, "hosts", intent.SessionID, "snapshot.bin"))
-			frame, _ = os.ReadFile(filepath.Join(m.home.State, "hosts", intent.SessionID, "screen.json"))
+			stateDir := filepath.Join(m.home.State, "hosts", intent.SessionID)
+			data, err = os.ReadFile(filepath.Join(stateDir, "snapshot.bin"))
+			frame, _ = os.ReadFile(filepath.Join(stateDir, "screen.json"))
+			record, _ = host.LoadRecord(stateDir)
 		}
+	}
+	if len(frame) == 0 && len(data) > 0 {
+		frame, _ = host.RenderReplayFrame(data, record.Cols, record.Rows)
 	}
 	if errors.Is(err, os.ErrNotExist) && len(frame) == 0 {
 		writeJSON(w, 200, map[string]string{"screen": ""})

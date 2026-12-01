@@ -223,6 +223,7 @@ func (s *Store) FinishWorkflowNode(ctx context.Context, nodeID string, status St
 			return err
 		}
 		node.Detail = message
+		node.Outputs = data
 		return tx.event(ctx, node.RunID, &node.ID, node.AttemptID, "node_status_changed", node)
 	})
 }

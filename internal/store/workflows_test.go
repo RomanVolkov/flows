@@ -59,6 +59,33 @@ func TestWorkflowRunTransactionAndInterruption(t *testing.T) {
 	}
 }
 
+func TestWorkflowStepOutputsAppearInWorkspaceSnapshot(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	spec := NewWorkflowRun{RequestID: "output-request", WorkflowID: "external", Digest: "package", SnapshotDigest: "snapshot", Inputs: []byte("{}"), Snapshot: []byte("{}"),
+		Steps: []WorkflowStep{{NodeID: "output-step", StepID: "lookup", Kind: "tool", ToolID: "tool", InvocationID: "call"}}}
+	if _, _, err := s.CreateWorkflowRun(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartAttempt(ctx, "output-step"); err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]any{"summary": "Fetched ticket PROJ-42", "url": "https://example.test/PROJ-42"}
+	if err := s.FinishWorkflowNode(ctx, "output-step", Succeeded, outputs, ""); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range view.Nodes {
+		if node.ID == "output-step" && string(node.Outputs) == `{"summary":"Fetched ticket PROJ-42","url":"https://example.test/PROJ-42"}` {
+			return
+		}
+	}
+	t.Fatalf("tool outputs not present in snapshot: %+v", view.Nodes)
+}
+
 func TestMarkUnfinishedRunsInterruptedPreservesLiveSessionAttempts(t *testing.T) {
 	s := openTest(t)
 	ctx := t.Context()

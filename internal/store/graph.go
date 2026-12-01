@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,17 +32,18 @@ type WaitReason struct {
 }
 
 type Node struct {
-	Detail    string      `json:"detail,omitempty"`
-	ID        string      `json:"id"`
-	RunID     string      `json:"run_id"`
-	ParentID  *string     `json:"parent_id,omitempty"`
-	Kind      string      `json:"kind"`
-	Name      string      `json:"name"`
-	Status    Status      `json:"status"`
-	Wait      *WaitReason `json:"wait,omitempty"`
-	AttemptID *string     `json:"attempt_id,omitempty"`
-	CreatedAt int64       `json:"created_at"`
-	UpdatedAt int64       `json:"updated_at"`
+	Detail    string          `json:"detail,omitempty"`
+	Outputs   json.RawMessage `json:"outputs,omitempty"`
+	ID        string          `json:"id"`
+	RunID     string          `json:"run_id"`
+	ParentID  *string         `json:"parent_id,omitempty"`
+	Kind      string          `json:"kind"`
+	Name      string          `json:"name"`
+	Status    Status          `json:"status"`
+	Wait      *WaitReason     `json:"wait,omitempty"`
+	AttemptID *string         `json:"attempt_id,omitempty"`
+	CreatedAt int64           `json:"created_at"`
+	UpdatedAt int64           `json:"updated_at"`
 }
 
 type NewNode struct {

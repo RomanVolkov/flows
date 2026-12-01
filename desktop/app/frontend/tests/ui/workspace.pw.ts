@@ -11,6 +11,20 @@ test('boots with an empty workspace and recovers from a lost connection', async 
   await expect(page.getByText(/offline/)).toHaveCount(0)
 })
 
+test('shows concise tool output in the selected node inspector', async ({ page, launch }) => {
+  const toolSnapshot = structuredClone(running)
+  toolSnapshot.workspace.nodes![0].kind = 'tool'
+  toolSnapshot.workspace.nodes![0].status = 'succeeded'
+  toolSnapshot.workspace.nodes![0].outputs = { summary: 'Fetched PROJ-42: https://tracker.example/PROJ-42', raw_log: 'verbose output omitted' }
+  toolSnapshot.workspace.attempts = []
+  toolSnapshot.sessions = []
+  await launch(toolSnapshot)
+  await page.keyboard.press('ArrowRight')
+  const output = page.getByRole('region', { name: 'Node output' })
+  await expect(output).toContainText('Fetched PROJ-42: https://tracker.example/PROJ-42')
+  await expect(output).not.toContainText('verbose output omitted')
+})
+
 test('opens keyboard shortcut help from the toolbar and keyboard', async ({ page, launch }) => {
   await launch()
   await page.getByRole('button', { name: 'Keyboard shortcuts' }).click()
@@ -41,7 +55,7 @@ test('creates a session with the selected harness, folder and prompt', async ({ 
   await page.keyboard.press('Meta+n')
   const dialog = page.getByRole('dialog', { name: 'New session' })
   await expect(dialog.getByLabel('Agent')).toHaveValue('codex')
-  await expect(dialog.getByLabel('First message')).toBeFocused()
+  await expect(dialog.getByLabel('Scenario')).toBeFocused()
   await dialog.getByLabel('Repo', { exact: true }).fill('/work/example')
   await dialog.getByLabel('First message').fill('Review the diff')
   await dialog.getByRole('button', { name: 'Create', exact: true }).click()
@@ -52,6 +66,16 @@ test('creates a session with the selected harness, folder and prompt', async ({ 
   })
   await page.evaluate(data => window.mockDesktop.emit('flows:snapshot', data), running)
   await expect(page.getByRole('heading', { name: 'Review changes' })).toBeVisible()
+})
+
+test('accepts a Git URL as the session repository', async ({ page, launch }) => {
+  await launch()
+  await page.keyboard.press('Meta+n')
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await dialog.getByLabel('Repo', { exact: true }).fill('git@github.com:example/project.git')
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  const payload = await page.evaluate(() => window.mockDesktop.calls.find(c => c.action === 'newSession')?.args[0])
+  expect(JSON.parse(String(payload))).toMatchObject({ work_dir: 'git@github.com:example/project.git' })
 })
 
 test('selects a canvas node, opens its terminal, sends input and detaches', async ({ page, launch }) => {
@@ -80,6 +104,9 @@ test('selects a canvas node, opens its terminal, sends input and detaches', asyn
   })
   await page.keyboard.press('Meta+w')
   await expect(terminal).toHaveCount(0)
+  await expect(page.locator('.canvas canvas')).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('heading', { name: 'Review changes' })).toBeVisible()
   await expect.poll(() => page.evaluate(() => window.mockDesktop.calls)).toContainEqual({
     action: 'detach', args: ['terminal:attempt-1'],
   })
@@ -298,6 +325,19 @@ test('keeps Settings section labels apart and closes with Cmd+W', async ({ page,
 
   await page.keyboard.press('Meta+w')
   await expect(dialog).toHaveCount(0)
+})
+
+test('configures desktop workflow notifications in Settings', async ({ page, launch }) => {
+  await launch()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  const desktopAlerts = settings.getByLabel('Desktop alerts')
+  await expect(desktopAlerts).toBeChecked()
+  await desktopAlerts.uncheck()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls)).toContainEqual({
+    action: 'saveSettings', args: [expect.stringContaining('"desktop_alerts":false')],
+  })
+  await expect(settings.getByLabel('Play sound')).toBeDisabled()
 })
 
 test('stores and removes global environment variables from Settings', async ({ page, launch }) => {

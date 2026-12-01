@@ -31,10 +31,8 @@ go build -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Ve
   -o "${CONTENTS}/Resources/bin/flows" "./cmd/flows"
 make package-daemon
 cp build/bin/flowsd-release "${CONTENTS}/MacOS/flowsd"
-for name in flows-host; do
-  go build -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=${VERSION}" \
-    -o "${CONTENTS}/MacOS/${name}" "./cmd/${name}"
-done
+make package-host
+cp build/bin/flows-host-release "${CONTENTS}/MacOS/flows-host"
 make desktop
 cp desktop/app/frontend/src/assets/fonts/iosevka-term/LICENSE.md "${CONTENTS}/Resources/licenses/IosevkaTermNerdFontMono.md"
 cp desktop/app/frontend/src/assets/fonts/iosevka-term/*.ttf "${CONTENTS}/Resources/fonts/"

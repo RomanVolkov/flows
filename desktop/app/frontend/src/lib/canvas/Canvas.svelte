@@ -228,6 +228,7 @@
 <svelte:window onkeydown={key} onkeyup={keyup} onblur={() => (space = false)} />
 <canvas
   bind:this={canvas}
+  tabindex="-1"
   style:width="{w}px"
   style:height="{h}px"
   onpointerdown={down}

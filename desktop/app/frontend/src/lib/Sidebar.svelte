@@ -8,6 +8,7 @@
  import type {Totals} from './usage'
  let {graph,selected,onattach,oninspect,onremove}:{graph:Graph;selected:string;onattach:(id:string)=>void;oninspect:(attempt:string,agent:string)=>void;onremove:(id:string)=>void}=$props()
  const node=$derived(graph.nodes.get(selected))
+ const outputText=$derived(typeof node?.outputs?.summary==='string'?node.outputs.summary:undefined)
  let totals=$state<Totals>(), error=$state(''), busy=$state(false)
  let question=$state<PendingQuestion>(), answer=$state('')
  const approval=$derived(question?.options?.length===2&&question.options.includes('approve')&&question.options.includes('reject'))
@@ -48,6 +49,7 @@
  <p class="state mono">{node.state}{node.label?` · ${node.label}`:''}</p>
  <dl><dt class="label">kind</dt><dd class="mono">{node.kind}</dd>{#if node.flow}<dt class="label">workflow</dt><dd class="mono" use:copy>{node.flow}</dd>{/if}<dt class="label">id</dt><dd class="mono" use:copy>{node.id}</dd></dl>
  {#if node.detail}<pre class="block">{node.detail}</pre>{/if}
+ {#if node.kind!=='session'&&outputText}<section aria-label="Node output"><h3 class="label">Output</h3><pre class="block output">{outputText}</pre></section>{/if}
  {#if question}
   <section class="question" aria-label="Workflow question">
    <h3 class="label">{approval?'Approval requested':'Input requested'}</h3>
@@ -81,6 +83,7 @@
  {:else}<p class="hint label">Select a node</p>{/if}</aside>
 <style>
  .question{display:grid;gap:8px;padding:10px;margin:10px 0;border:1px solid var(--border);border-radius:var(--radius)}
+ .output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
  .question p{white-space:pre-wrap;margin:0}.question-actions{display:flex;flex-wrap:wrap;gap:5px}.question-actions input{min-width:0;flex:1}
 
  aside{width:440px;flex:none;margin:8px 8px 8px 0;padding:14px;overflow:auto;background:var(--elevated);border:1px solid var(--border-subtle);border-radius:var(--radius);font-size:13px}

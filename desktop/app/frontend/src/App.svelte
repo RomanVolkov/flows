@@ -44,6 +44,7 @@
    if (live?.attempt) term = {id:live.attempt, title:graph.nodes.get(id)?.title ?? id, agent:live.agent}
  }
  function inspect(attempt:string,agent:string){term={id:attempt,title:graph.nodes.get(selected??'')?.title??'Session output',agent,history:true}}
+ function closeTerminal(){term=undefined;requestAnimationFrame(()=>document.querySelector<HTMLCanvasElement>('.canvas canvas')?.focus())}
  function shortcut(e:KeyboardEvent) {
    const target=e.target instanceof HTMLElement?e.target:undefined
    if (e.defaultPrevented || target?.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -70,7 +71,7 @@
 <div class="main"><div class="canvas"><Canvas {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
 {#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} oninspect={inspect} onremove={id=>askRemove([id])}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>
-{#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} history={term.history??false} onclose={()=>term=undefined}/>{/key}{/if}
+{#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} history={term.history??false} onclose={closeTerminal}/>{/key}{/if}
 {#if creating}<NewSession started={(id:string)=>{selection=[id];creating=false}} close={()=>creating=false}/>{/if}
 {#if shortcutsOpen}<Shortcuts onclose={()=>shortcutsOpen=false}/>{/if}
 {#if removing}<div class="overlay" role="dialog" aria-label="Remove" tabindex="-1" onkeydown={e=>{if(e.key==='Escape'&&!removeBusy){e.preventDefault();removing=undefined}}}><form class="confirm" onsubmit={e=>{e.preventDefault();removeNodes()}}>

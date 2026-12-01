@@ -46,7 +46,7 @@ fi
 # Exercise detached host launch, readiness, explicit stop and exit receipt.
 mkdir -m 700 -p "${HOST_ROOT}/state"
 cat > "${HOST_ROOT}/spec.json" <<EOF
-{"protocol":1,"session_id":"release-check","attempt_id":"release-check-attempt","state_dir":"${HOST_ROOT}/state","socket_path":"${HOST_ROOT}/host.sock","command":"/bin/sleep","args":["30"]}
+{"protocol":1,"session_id":"release-check","attempt_id":"release-check-attempt","state_dir":"${HOST_ROOT}/state","socket_path":"${HOST_ROOT}/host.sock","command":"/bin/sh","args":["-c","printf 'RELEASE_SCREEN_MARKER\\n'; sleep 30"]}
 EOF
 "${APP}/MacOS/flows-host" serve --spec-stdin < "${HOST_ROOT}/spec.json" >/dev/null 2>&1 &
 HOST_PID=$!
@@ -64,6 +64,15 @@ test -n "${nonce}"
 curl --fail --silent --show-error --unix-socket "${HOST_ROOT}/host.sock" \
   -H "X-Flows-Host-Nonce: ${nonce}" \
   "http://localhost/v1/sessions/release-check/control/state" | grep -q '"checkout_ready":true'
+attempt=0
+while [ ! -s "${HOST_ROOT}/state/screen.json" ]; do
+  attempt=$((attempt + 1))
+  if [ "${attempt}" -ge 100 ]; then
+    echo "flows-host did not persist a Ghostty screen frame" >&2
+    exit 1
+  fi
+  sleep 0.05
+done
 curl --fail --silent --show-error --unix-socket "${HOST_ROOT}/host.sock" \
   -H "X-Flows-Host-Nonce: ${nonce}" -H 'Content-Type: application/json' \
   --data '{"protocol":1,"action":"stop","grace_ms":100}' \
@@ -71,6 +80,8 @@ curl --fail --silent --show-error --unix-socket "${HOST_ROOT}/host.sock" \
 wait "${HOST_PID}" || true
 HOST_PID=""
 grep -q '"status"[[:space:]]*:[[:space:]]*"exited"' "${HOST_ROOT}/state/host.json"
+test -s "${HOST_ROOT}/state/screen.json"
+grep -q '"cols":80' "${HOST_ROOT}/state/screen.json"
 
 # Exercise the same library initialization as both installers in an isolated home.
 export FLOWS_HOME="${OUT_DIR}/test-home"

@@ -1,5 +1,5 @@
 <script lang="ts">
- import {onMount,tick} from 'svelte'
+ import {onMount} from 'svelte'
  import {request, type WorkflowSummary, type RunWorkflowRequest, type RunWorkflowResponse} from './workspace'
  import WorkflowInputs from './WorkflowInputs.svelte'
  import {coerceWorkflowInputs} from './workflow'
@@ -21,10 +21,11 @@
  let harnesses=$state<{id:string;version:string}[]>([])
  const harnessCacheKey='flows.available-harnesses.v1'
  let folder=$state<HTMLInputElement>()
- let firstMessage=$state<HTMLTextAreaElement>()
  let listOpen=$state(false), pick=$state(-1)
+ function isGitRemote(value:string){return value.includes('://')||/^[^/@\s]+@[^:/\s]+:/.test(value)}
  const matches=$derived(history.filter(path=>path.toLowerCase().includes(repo.trim().toLowerCase())))
  function choose(path:string){repo=path;listOpen=false;pick=-1}
+ function focusScenario(element:HTMLSelectElement){element.focus()}
  function repoKey(e: KeyboardEvent) {
     if (!listOpen || matches.length === 0) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -83,15 +84,9 @@
    try{localStorage.setItem(harnessCacheKey,JSON.stringify(detected))}catch{}
    harnessesLoading=false;chooseAgent()
   }).catch(e=>{if(active){harnessesLoading=false;if(!harnesses.length)error=String(e)}})
-  const focusInitial = () => {
-   const target = scenario === 'session' ? (firstMessage ?? folder) : folder
-   const dialog = target?.closest('.dialog')
-   if (target && (!dialog || !dialog.contains(document.activeElement))) target.focus()
-  }
-  void tick().then(() => { if (active) focusInitial() })
   void request<{default_harness:string;default_directory?:string}>('settings').then(async config=>{
    if(!active)return
-   preferred=config.default_harness;repo=config.default_directory??'';chooseAgent();ready=true;await tick();focusInitial()
+   preferred=config.default_harness;repo=config.default_directory??'';chooseAgent();ready=true
   }).catch(e=>{if(active)error=String(e)})
   return()=>{active=false;stopWorkflowRefresh()}
  })
@@ -134,7 +129,7 @@
  <form class="dialog" onsubmit={(e)=>{e.preventDefault();create()}}>
   <h2>New</h2>
   <label for="scenario">Scenario</label>
-  <select id="scenario" value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create a workflow or tool</option><option value="package">Import a workflow or external tool</option></select>
+  <select id="scenario" use:focusScenario value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create a workflow or tool</option><option value="package">Import a workflow or external tool</option></select>
   {#if scenario==='authoring'}
    <fieldset class="choice-set"><legend>What are you creating?</legend>
     <div class="kind-choice" role="group" aria-label="What are you creating?"><button type="button" class:selected={authoringType==='workflow'} aria-pressed={authoringType==='workflow'} onclick={()=>authoringType='workflow'}>Workflow</button><button type="button" class:selected={authoringType==='tool'} aria-pressed={authoringType==='tool'} onclick={()=>authoringType='tool'}>Tool</button></div>
@@ -144,10 +139,10 @@
    <p class="hint">Answer one question at a time, then review {authoringType==='workflow'?'the tool and agent nodes':'the operation contract'} before implementation.</p>
   {/if}
   {#if scenario==='session'||scenario==='authoring'}
-   <label for="repo">{scenario==='authoring'?'Working folder':'Repo'}</label>
+   <label for="repo">{scenario==='authoring'?'Repository':'Repo'}</label>
    <div class="combo">
       <input id="repo" bind:this={folder} bind:value={repo} autocomplete="off" spellcheck="false"
-        placeholder="A local repo or ~/path; empty for a plain chat"
+        placeholder="Folder path or Git URL; empty for a plain chat"
         onfocus={() => (listOpen = true)} oninput={() => { listOpen = true; pick = -1 }} onkeydown={repoKey}
         onblur={() => setTimeout(() => (listOpen = false), 120)} />
       {#if listOpen && matches.length}
@@ -156,17 +151,17 @@
             <li role="option" aria-selected={i === pick} class:on={i === pick}
               onmousedown={(e) => { e.preventDefault(); choose(r) }}>
               <span class="mono">{r}</span>
-              <span class="kind">folder</span>
+              <span class="kind">{isGitRemote(r)?'Git repo':'folder'}</span>
             </li>
           {/each}
         </ul>
       {/if}
    </div>
-   {#if scenario==='session'}<p class="hint">{repo.trim()?'Works in this folder.':'A plain chat, in an empty folder of its own.'}</p>{/if}
+   {#if scenario==='session'}<p class="hint">{repo.trim()?(isGitRemote(repo.trim())?'Clones the repository into a new Flows session folder.':'Works in this folder.'):'A plain chat, in an empty folder of its own.'}</p>{/if}
    <label for="agent">Agent</label>
    <select id="agent" bind:value={agent}>{#if !harnesses.length}<option value="">{harnessesLoading?'Checking installed agents…':'No supported agents found'}</option>{/if}{#each harnesses as harness}<option value={harness.id}>{harness.id}</option>{/each}</select>
    {#if harnessesLoading&&harnesses.length}<p class="hint refresh">Refreshing agent list…</p>{/if}
-   {#if scenario==='session'}<label for="prompt">First message</label><textarea id="prompt" bind:this={firstMessage} rows="5" bind:value={message} placeholder="optional"></textarea>{/if}
+   {#if scenario==='session'}<label for="prompt">First message</label><textarea id="prompt" rows="5" bind:value={message} placeholder="optional"></textarea>{/if}
   {:else if scenario==='workflow'}
    <label for="workflow">Workflow</label>
    <select id="workflow" aria-describedby={selectedWorkflow?.description ? "workflow-description" : undefined} value={workflowID} onchange={e=>selectWorkflow(e.currentTarget.value)}>
@@ -189,6 +184,7 @@
    {#if review}<p class:valid={review.valid} class:invalid={!review.valid} class="hint">{review.valid?'Valid':review.importable?'Dependencies pending':'Needs fixes'} · {review.kind} · {review.id}{#if review.version} · {review.version} · {review.status}{/if}</p>
    {#if review.diagnostics?.length}<ul class="diagnostics">{#each review.diagnostics as diagnostic}<li><code>{diagnostic.file}:{diagnostic.line}:{diagnostic.column}</code> {diagnostic.message}</li>{/each}</ul>{/if}{/if}
   {/if}
+  {#if busy&&(scenario==='session'||scenario==='authoring')&&isGitRemote(repo.trim())}<p role="status" class="hint">Cloning repository…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="buttons"><small>⌘↩ submits · esc cancels</small><button type="button" onclick={close}>Cancel</button>
    <button class="primary" disabled={busy||!ready||(scenario==='workflow'&&!selectedWorkflow)||((scenario==='session'||scenario==='authoring')&&(!harnesses.length||!harnesses.some(x=>x.id===agent)))||(scenario==='authoring'&&!idea.trim())||(scenario==='package'&&!repo.trim())}>{busy?'Working…':scenario==='package'?(review?.importable??review?.valid)?'Import':'Validate':'Create'}</button></div>
