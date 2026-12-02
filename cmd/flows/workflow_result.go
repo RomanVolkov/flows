@@ -91,7 +91,15 @@ func submitWorkflowResultWithIO(path string, stdin io.Reader, getenv func(string
 	defer cancel()
 	api := client.New(socket)
 	defer api.Close()
-	if err := api.JSON(ctx, http.MethodPost, "/v1/workflows/result", string(body), &map[string]string{}); err != nil {
+	var receipt struct {
+		Status    string `json:"status"`
+		State     string `json:"state"`
+		AttemptID string `json:"attempt_id"`
+		EventID   string `json:"event_id"`
+		Digest    string `json:"digest"`
+		SavedAt   int64  `json:"saved_at"`
+	}
+	if err := api.JSON(ctx, http.MethodPost, "/v1/workflows/result", string(body), &receipt); err != nil {
 		return classifyWorkflowResultError(socket, err)
 	}
 	return nil

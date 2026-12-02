@@ -315,13 +315,28 @@ func (r *workflowRunner) executeWorkflowStep(ctx context.Context, run store.Work
 	if ctx.Err() != nil {
 		status = store.Cancelled
 	}
-	if saveErr := r.state.FinishWorkflowNode(r.ctx, step.NodeID, status, outputs, message); saveErr != nil {
-		return nil, saveErr
+	if status != store.Succeeded {
+		outputs = nil
 	}
-	if node.Uses == "core.harness" && status == store.Succeeded {
+	if node.Uses == "core.harness" && status == store.Succeeded && isShapedHarnessPort(snapshot.Compiled.Ports[step.StepID]) {
+		rawOutputs, marshalErr := json.Marshal(outputs)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		disp, saveErr := r.state.CompleteWorkflowAttempt(r.ctx, attempt.ID, "workflow-result", store.Succeeded, rawOutputs, "")
+		if saveErr != nil {
+			return nil, saveErr
+		}
+		if disp.Outcome != "accepted" {
+			return nil, fmt.Errorf("workflow attempt %s completion rejected: %s", attempt.ID, disp.Reason)
+		}
 		if outbox, err := host.NewOutbox(r.library.home.State, attempt.ID); err == nil {
 			_ = outbox.MarkDelivered("workflow-result")
 		}
+		return outputs, nil
+	}
+	if saveErr := r.state.FinishWorkflowAttempt(r.ctx, step.NodeID, attempt.ID, status, outputs, message); saveErr != nil {
+		return nil, saveErr
 	}
 	return outputs, err
 }

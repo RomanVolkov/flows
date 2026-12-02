@@ -157,3 +157,136 @@ func TestMarkUnfinishedRunsInterruptedPreservesLiveSessionAttempts(t *testing.T)
 		t.Fatalf("workflow orchestration status = %q, want interrupted", run.Status)
 	}
 }
+
+func TestFinishWorkflowAttemptGuardsActiveAttemptAndCommitsAtomically(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	spec := NewWorkflowRun{
+		RequestID: "attempt-guard", WorkflowID: "external", Digest: "pkg", SnapshotDigest: "snap",
+		Inputs: []byte("{}"), Snapshot: []byte("{}"),
+		Steps: []WorkflowStep{
+			{NodeID: "step-1", StepID: "produce", Kind: "session", InvocationID: "call-1"},
+			{NodeID: "step-2", StepID: "skip-me", Kind: "tool", InvocationID: "call-2"},
+		},
+	}
+	run, _, err := s.CreateWorkflowRun(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att1, err := s.StartAttempt(ctx, "step-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty or wrong attempt ID is rejected without touching node or outputs.
+	if err := s.FinishWorkflowAttempt(ctx, "step-1", "", Succeeded, map[string]any{"ok": true}, ""); !errors.Is(err, ErrAttemptMismatch) {
+		t.Fatalf("empty attempt id err = %v, want ErrAttemptMismatch", err)
+	}
+	if err := s.FinishWorkflowAttempt(ctx, "step-1", "foreign-attempt", Succeeded, map[string]any{"ok": true}, ""); !errors.Is(err, ErrAttemptMismatch) {
+		t.Fatalf("foreign attempt id err = %v, want ErrAttemptMismatch", err)
+	}
+	node, err := s.Node(ctx, "step-1")
+	if err != nil || node.Status != Running {
+		t.Fatalf("node mutated after rejected finish: %+v %v", node, err)
+	}
+	if got := scalar[int](t, s.db, "SELECT count(*) FROM workflow_steps WHERE node_id='step-1' AND outputs_json IS NOT NULL"); got != 0 {
+		t.Fatalf("outputs written on rejected finish")
+	}
+
+	// Matching active attempt commits status, attempt, and outputs together.
+	if err := s.FinishWorkflowAttempt(ctx, "step-1", att1.ID, Succeeded, map[string]any{"approved": true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	node, err = s.Node(ctx, "step-1")
+	if err != nil || node.Status != Succeeded {
+		t.Fatalf("node after finish = %+v, %v", node, err)
+	}
+	if got := scalar[string](t, s.db, "SELECT outputs_json FROM workflow_steps WHERE node_id='step-1'"); got != `{"approved":true}` {
+		t.Fatalf("outputs_json = %q", got)
+	}
+	if got := scalar[string](t, s.db, "SELECT status FROM node_attempts WHERE id=?", att1.ID); got != string(Succeeded) {
+		t.Fatalf("attempt status = %q", got)
+	}
+
+	// Re-finishing an already terminal step fails.
+	if err := s.FinishWorkflowAttempt(ctx, "step-1", att1.ID, Failed, nil, "late"); !errors.Is(err, ErrTransition) {
+		t.Fatalf("second finish err = %v, want ErrTransition", err)
+	}
+
+	// Skipped nodes and workflow roots preserve FinishWorkflowNode path.
+	if err := s.FinishWorkflowNode(ctx, "step-2", Skipped, nil, ""); err != nil {
+		t.Fatalf("skip node: %v", err)
+	}
+	if _, err := s.StartAttempt(ctx, run.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishWorkflowNode(ctx, run.NodeID, Succeeded, map[string]any{"approved": true}, ""); err != nil {
+		t.Fatalf("finish root: %v", err)
+	}
+}
+
+func TestCompleteWorkflowAttemptIdempotentConflictAndStaleRejection(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	spec := NewWorkflowRun{
+		RequestID: "complete-guard", WorkflowID: "external", Digest: "pkg", SnapshotDigest: "snap",
+		Inputs: []byte("{}"), Snapshot: []byte("{}"),
+		Steps: []WorkflowStep{
+			{NodeID: "step-live", StepID: "live", Kind: "session", InvocationID: "call-1"},
+			{NodeID: "step-stale", StepID: "stale", Kind: "session", InvocationID: "call-2"},
+		},
+	}
+	if _, _, err := s.CreateWorkflowRun(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	attLive, err := s.StartAttempt(ctx, "step-live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"approved":true,"items":["a"]}`)
+	disp, err := s.CompleteWorkflowAttempt(ctx, attLive.ID, "workflow-result", Succeeded, payload, "")
+	if err != nil || disp.Outcome != "accepted" {
+		t.Fatalf("first completion = %+v, %v", disp, err)
+	}
+	if got := scalar[string](t, s.db, "SELECT outputs_json FROM workflow_steps WHERE node_id='step-live'"); got != string(payload) {
+		t.Fatalf("outputs_json = %q", got)
+	}
+
+	// Identical replay returns accepted without error.
+	replay, err := s.CompleteWorkflowAttempt(ctx, attLive.ID, "workflow-result", Succeeded, payload, "")
+	if err != nil || replay.Outcome != "accepted" {
+		t.Fatalf("idempotent replay = %+v, %v", replay, err)
+	}
+
+	// Conflicting payload on same event_id returns ErrCompletionConflict without changing outputs.
+	if _, err := s.CompleteWorkflowAttempt(ctx, attLive.ID, "workflow-result", Succeeded, []byte(`{"approved":false}`), ""); !errors.Is(err, ErrCompletionConflict) {
+		t.Fatalf("conflicting replay err = %v, want ErrCompletionConflict", err)
+	}
+	if got := scalar[string](t, s.db, "SELECT outputs_json FROM workflow_steps WHERE node_id='step-live'"); got != string(payload) {
+		t.Fatalf("outputs mutated after conflict: %q", got)
+	}
+
+	// Stale (interrupted/replaced) attempt gets durable rejection without changing outputs or newer attempt.
+	attStale, err := s.StartAttempt(ctx, "step-stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transition(ctx, "step-stale", Interrupted, nil); err != nil {
+		t.Fatal(err)
+	}
+	attNew, err := s.ResumeAttempt(ctx, "step-stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleDisp, err := s.CompleteWorkflowAttempt(ctx, attStale.ID, "workflow-result", Succeeded, []byte(`{"approved":true}`), "")
+	if err != nil || staleDisp.Outcome != "rejected" || staleDisp.Reason != "attempt_no_longer_active" {
+		t.Fatalf("stale completion = %+v, %v", staleDisp, err)
+	}
+	node, err := s.Node(ctx, "step-stale")
+	if err != nil || node.Status != Running || node.AttemptID == nil || *node.AttemptID != attNew.ID {
+		t.Fatalf("newer attempt disturbed by stale completion: %+v %v", node, err)
+	}
+	if got := scalar[int](t, s.db, "SELECT count(*) FROM workflow_steps WHERE node_id='step-stale' AND outputs_json IS NOT NULL"); got != 0 {
+		t.Fatalf("stale completion wrote outputs")
+	}
+}

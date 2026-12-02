@@ -3,13 +3,17 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 )
 
 const workflowUnknownOutcome = "The daemon stopped while this operation was running. Its outcome is unknown."
+
+var ErrAttemptMismatch = errors.New("active attempt mismatch")
 
 type WorkflowRun struct {
 	RequestID string          `json:"request_id"`
@@ -226,9 +230,13 @@ func (s *Store) MarkWorkflowStepInFlight(ctx context.Context, id string) error {
 }
 
 func (s *Store) FinishWorkflowNode(ctx context.Context, nodeID string, status Status, outputs map[string]any, message string) error {
-	data, err := json.Marshal(outputs)
-	if err != nil {
-		return err
+	var data json.RawMessage
+	if outputs != nil {
+		var err error
+		data, err = json.Marshal(outputs)
+		if err != nil {
+			return err
+		}
 	}
 	return s.write(ctx, func(tx *writeTx) error {
 		node, err := readNode(ctx, tx, nodeID)
@@ -241,16 +249,128 @@ func (s *Store) FinishWorkflowNode(ctx context.Context, nodeID string, status St
 		if err := tx.updateNode(ctx, &node, status, nil); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE workflow_steps SET outputs_json=?,error=?,in_flight_unknown=0,updated_at=? WHERE node_id=?", string(data), message, tx.now, nodeID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_steps SET outputs_json=?,error=?,in_flight_unknown=0,updated_at=? WHERE node_id=?", nullableJSON(data), message, tx.now, nodeID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE workflow_runs SET outputs_json=?,status=?,error=?,updated_at=? WHERE root_node_id=?", string(data), status, message, tx.now, nodeID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_runs SET outputs_json=?,status=?,error=?,updated_at=? WHERE root_node_id=?", nullableJSON(data), status, message, tx.now, nodeID); err != nil {
 			return err
 		}
 		node.Detail = message
 		node.Outputs = data
 		return tx.event(ctx, node.RunID, &node.ID, node.AttemptID, "node_status_changed", node)
 	})
+}
+
+// FinishWorkflowAttempt commits status and outputs for an attempt-owned workflow
+// step only when expectedAttemptID matches the node's current active attempt.
+func (s *Store) FinishWorkflowAttempt(ctx context.Context, nodeID, expectedAttemptID string, status Status, outputs map[string]any, message string) error {
+	if expectedAttemptID == "" {
+		return fmt.Errorf("%w: expected attempt ID is required", ErrAttemptMismatch)
+	}
+	var data json.RawMessage
+	if status == Succeeded && outputs != nil {
+		var err error
+		data, err = json.Marshal(outputs)
+		if err != nil {
+			return err
+		}
+	}
+	return s.write(ctx, func(tx *writeTx) error {
+		node, err := readNode(ctx, tx, nodeID)
+		if err != nil {
+			return err
+		}
+		return tx.finishWorkflowAttempt(ctx, &node, expectedAttemptID, status, data, message)
+	})
+}
+
+// CompleteWorkflowAttempt atomically records a completion disposition and, when
+// the attempt is still active, commits node status, attempt status, and step
+// outputs together in a single SQLite transaction.
+func (s *Store) CompleteWorkflowAttempt(ctx context.Context, attemptID, eventID string, status Status, payload []byte, message string) (Disposition, error) {
+	if attemptID == "" || eventID == "" || (status != Succeeded && status != Failed && status != Interrupted && status != Cancelled) {
+		return Disposition{}, fmt.Errorf("invalid workflow completion event")
+	}
+	hasher := sha256.New()
+	hasher.Write([]byte(string(status) + "\x00"))
+	hasher.Write(payload)
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	outcome := Disposition{AttemptID: attemptID, EventID: eventID}
+
+	err := s.write(ctx, func(tx *writeTx) error {
+		var previousDigest string
+		err := tx.QueryRowContext(ctx, `
+			SELECT payload_digest, disposition, COALESCE(reason, ''), created_at
+			FROM completion_dispositions WHERE attempt_id=? AND event_id=?
+		`, attemptID, eventID).Scan(&previousDigest, &outcome.Outcome, &outcome.Reason, &outcome.CreatedAt)
+		if err == nil {
+			if previousDigest != digest {
+				return ErrCompletionConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		var nodeID string
+		if err := tx.QueryRowContext(ctx, "SELECT node_id FROM node_attempts WHERE id=?", attemptID).Scan(&nodeID); err != nil {
+			return err
+		}
+		node, err := readNode(ctx, tx, nodeID)
+		if err != nil {
+			return err
+		}
+
+		outcome.CreatedAt = tx.now
+		outcome.Outcome = "rejected"
+		outcome.Reason = "attempt_no_longer_active"
+		if node.AttemptID != nil && *node.AttemptID == attemptID &&
+			(node.Status == Running || node.Status == WaitingForInput || node.Status == Stopping) {
+			var outputsJSON json.RawMessage
+			if status == Succeeded && len(payload) > 0 {
+				outputsJSON = append(json.RawMessage(nil), payload...)
+			}
+			if err := tx.finishWorkflowAttempt(ctx, &node, attemptID, status, outputsJSON, message); err != nil {
+				return err
+			}
+			outcome.Outcome, outcome.Reason = "accepted", ""
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO completion_dispositions(attempt_id, event_id, payload_digest, disposition, reason, created_at)
+			VALUES (?, ?, ?, ?, NULLIF(?, ''), ?)
+		`, attemptID, eventID, digest, outcome.Outcome, outcome.Reason, tx.now); err != nil {
+			return err
+		}
+		data := struct {
+			Disposition Disposition `json:"disposition"`
+			Node        Node        `json:"node"`
+		}{outcome, node}
+		return tx.event(ctx, node.RunID, &nodeID, &attemptID, "completion_recorded", data)
+	})
+	if err != nil {
+		return Disposition{}, err
+	}
+	return outcome, nil
+}
+
+func (tx *writeTx) finishWorkflowAttempt(ctx context.Context, node *Node, expectedAttemptID string, status Status, outputsJSON json.RawMessage, message string) error {
+	if node.AttemptID == nil || *node.AttemptID != expectedAttemptID {
+		return fmt.Errorf("%w: node %s expected attempt %s", ErrAttemptMismatch, node.ID, expectedAttemptID)
+	}
+	if node.Status != Running && node.Status != Stopping && node.Status != WaitingForInput {
+		return fmt.Errorf("%w: workflow node %s from %s", ErrTransition, node.ID, node.Status)
+	}
+	if err := tx.updateNode(ctx, node, status, nil); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE workflow_steps SET outputs_json=?,error=?,in_flight_unknown=0,updated_at=? WHERE node_id=?", nullableJSON(outputsJSON), message, tx.now, node.ID); err != nil {
+		return err
+	}
+	node.Detail = message
+	node.Outputs = outputsJSON
+	return tx.event(ctx, node.RunID, &node.ID, node.AttemptID, "node_status_changed", *node)
 }
 
 func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context, liveAttempts ...string) error {

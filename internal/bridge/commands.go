@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -281,15 +282,20 @@ func ValidateResultPayload(schemaRaw, payloadRaw json.RawMessage) error {
 	}
 
 	var data map[string]any
-	if err := json.Unmarshal(payloadRaw, &data); err != nil {
+	if err := json.Unmarshal(payloadRaw, &data); err != nil || data == nil {
+		msg := "expected a JSON object"
+		if err != nil {
+			msg = err.Error()
+		}
 		return &ResultValidationError{Errors: []FieldError{{
-			Field: "$", Code: "invalid_json", Message: err.Error(),
+			Field: "$", Code: "invalid_json", Message: msg,
 		}}}
 	}
 
 	var errs []FieldError
 	for _, req := range schema.Required {
-		if _, ok := data[req]; !ok {
+		val, ok := data[req]
+		if !ok || val == nil {
 			errs = append(errs, FieldError{
 				Field:   req,
 				Code:    "missing_required",
@@ -300,6 +306,9 @@ func ValidateResultPayload(schemaRaw, payloadRaw json.RawMessage) error {
 	for field, prop := range schema.Properties {
 		val, ok := data[field]
 		if !ok || prop.Type == "" {
+			continue
+		}
+		if val == nil && slices.Contains(schema.Required, field) {
 			continue
 		}
 		if !matchesJSONType(val, prop.Type) {
@@ -340,9 +349,12 @@ func matchesJSONType(v any, typ string) bool {
 	case "boolean":
 		_, ok := v.(bool)
 		return ok
-	case "number", "integer":
+	case "number":
 		_, ok := v.(float64)
 		return ok
+	case "integer":
+		f, ok := v.(float64)
+		return ok && math.Trunc(f) == f
 	case "array":
 		_, ok := v.([]any)
 		return ok

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,20 @@ type harnessResultScope struct {
 	outbox   *host.Outbox
 	result   chan json.RawMessage
 	accepted json.RawMessage
+	receipt  host.LocalReceipt
+}
+
+type harnessResultReceipt struct {
+	Status    string `json:"status"`
+	State     string `json:"state"`
+	AttemptID string `json:"attempt_id"`
+	EventID   string `json:"event_id"`
+	Digest    string `json:"digest"`
+	SavedAt   int64  `json:"saved_at"`
+}
+
+func isShapedHarnessPort(port workflow.PortSpec) bool {
+	return !port.CompletionOnly && (len(port.Fields) > 0 || len(port.ResolvedSchema) > 0)
 }
 
 func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Request) {
@@ -67,14 +82,23 @@ func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Re
 		return
 	}
 	if len(scope.accepted) == 0 {
-		if _, err := scope.outbox.Capture("workflow-result", string(store.Succeeded), normalized, nil); err != nil {
+		receipt, err := scope.outbox.Capture("workflow-result", string(store.Succeeded), normalized, nil)
+		if err != nil {
 			writeError(w, 500, "result_save_failed", err.Error())
 			return
 		}
 		scope.accepted = normalized
+		scope.receipt = receipt
 		scope.result <- normalized
 	}
-	writeJSON(w, 200, map[string]string{"status": "saved"})
+	writeJSON(w, 200, harnessResultReceipt{
+		Status:    "saved",
+		State:     "saved_locally",
+		AttemptID: scope.receipt.AttemptID,
+		EventID:   scope.receipt.EventID,
+		Digest:    scope.receipt.Digest,
+		SavedAt:   scope.receipt.SavedAt,
+	})
 }
 
 func harnessResultSchema(port workflow.PortSpec) (json.RawMessage, error) {
@@ -90,6 +114,7 @@ func harnessResultSchema(port workflow.PortSpec) (json.RawMessage, error) {
 			required = append(required, key)
 		}
 	}
+	slices.Sort(required)
 	return json.Marshal(map[string]any{"type": "object", "properties": port.Fields, "required": required})
 }
 
@@ -129,7 +154,7 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	port := snapshot.Compiled.Ports[step.StepID]
 	var scope *harnessResultScope
 	callbackEnv := map[string]string{}
-	if !port.CompletionOnly && (len(port.Fields) > 0 || len(port.ResolvedSchema) > 0) {
+	if isShapedHarnessPort(port) {
 		schema, err := harnessResultSchema(port)
 		if err != nil {
 			return nil, err

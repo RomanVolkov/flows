@@ -34,10 +34,10 @@ Start with a harmless producer and consumer on the tagged build. Follow the firs
 
 **Files:** `internal/localapi/workflow_{harness,runner,graph}.go`, `internal/store/workflows.go`, and their package tests.
 
-- [ ] Validate the declared fields before capture. Keep invalid submissions correctable by the active attempt. Distinguish a saved outbox receipt from the SQLite commit authorizing downstream execution.
-- [ ] Guard the attempt-owned finish transaction with the expected active attempt ID. Commit status and output together. Publish to the graph only after commit succeeds. Preserve the existing finish paths for skipped nodes and workflow roots.
-- [ ] Exercise the incident shape with three concurrent child workflows, three required array fields and distinct item markers. Assert each validator observes exactly its producer's values, and the parent advances once after all required children succeed.
-- [ ] Test missing fields, wrong types, duplicates, conflicting resubmissions, cancellation and commit failure. Assert zero consumer starts for an uncommitted producer and one dispatch for a committed producer despite repeated delivery. While the attempt scope is live, an identical authenticated retry returns the saved receipt and a different payload yields a conflict. After scope removal, reject submissions without changing committed output or dispatching work. Test both sides of scope removal, including a lost HTTP acknowledgment.
+- [x] Validate the declared fields before capture. Keep invalid submissions correctable by the active attempt. Distinguish a saved outbox receipt from the SQLite commit authorizing downstream execution.
+- [x] Guard the attempt-owned finish transaction with the expected active attempt ID. Commit status and output together. Publish to the graph only after commit succeeds. Preserve the existing finish paths for skipped nodes and workflow roots.
+- [x] Exercise the incident shape with three concurrent child workflows, three required array fields and distinct item markers. Assert each validator observes exactly its producer's values, and the parent advances once after all required children succeed.
+- [x] Test missing fields, wrong types, duplicates, conflicting resubmissions, cancellation and commit failure. Assert zero consumer starts for an uncommitted producer and one dispatch for a committed producer despite repeated delivery. While the attempt scope is live, an identical authenticated retry returns the saved receipt and a different payload yields a conflict. After scope removal, reject submissions without changing committed output or dispatching work. Test both sides of scope removal, including a lost HTTP acknowledgment.
 
 ### Task 4: Bound failure and reconcile interrupted attempts
 

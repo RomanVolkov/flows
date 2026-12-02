@@ -845,3 +845,540 @@ outputs:
 		t.Fatalf("unexpected missing-output error: %q", stepErr)
 	}
 }
+
+func TestWorkflowHarnessIncidentFanOutThreeConcurrentChildren(t *testing.T) {
+	home := shortSocketTestHome(t)
+	cliBin := buildFlowsCLI(t)
+	hostBin := buildFlowsHost(t)
+	workdir := t.TempDir()
+	validatorDir := filepath.Join(workdir, "validators")
+	if err := os.MkdirAll(validatorDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parentLog := filepath.Join(workdir, "parent-advanced.log")
+
+	script := filepath.Join(workdir, "codex-fanout-fixture")
+	scriptBody := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+--version) echo 'codex-fixture 0.172.0'; exit 0 ;;
+--help) echo 'resume --ask-for-approval --sandbox --no-daemon'; exit 0 ;;
+esac
+marker="unknown"
+case "$*" in
+*"MARKER=alpha"*) marker="alpha" ;;
+*"MARKER=beta"*) marker="beta" ;;
+*"MARKER=gamma"*) marker="gamma" ;;
+esac
+# Stagger slightly to exercise concurrent completion ordering.
+if [ "$marker" = "alpha" ]; then sleep 0.15; fi
+if [ "$marker" = "beta" ]; then sleep 0.05; fi
+printf '{"findings":["f-%%s-1","f-%%s-2"],"labels":["l-%%s"],"refs":["r-%%s"]}' "$marker" "$marker" "$marker" "$marker" | %q bridge result -
+while :; do sleep 0.05; done
+`, cliBin)
+	if err := os.WriteFile(script, []byte(scriptBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := config.LoadSettings(home.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Harnesses = map[harness.Kind]config.HarnessSettings{
+		harness.KindCodex: {
+			Executable:          script,
+			CodexApprovalPolicy: "never",
+			CodexSandboxMode:    "danger-full-access",
+		},
+	}
+	if _, err := config.SaveSettings(home.Settings(), settings.Revision, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	childDir := filepath.Join(home.Workflows(), "classify-item")
+	writePackageFile(t, childDir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: classify-item
+version: 1.0.0
+inputs:
+  marker: {type: string, required: true}
+nodes:
+  classify:
+    uses: core.harness
+    with:
+      harness: codex
+      prompt: "Classify MARKER=${{ inputs.marker }}"
+    outputs:
+      findings: {type: array, required: true, items: {type: string}}
+      labels: {type: array, required: true, items: {type: string}}
+      refs: {type: array, required: true, items: {type: string}}
+  validate:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args:
+        - '-c'
+        - 'printf "marker=%%s findings=%%s labels=%%s refs=%%s\n" "$1" "$2" "$3" "$4" > %s/"$1".txt'
+        - '--'
+        - '${{ inputs.marker }}'
+        - '${{ nodes.classify.outputs.findings }}'
+        - '${{ nodes.classify.outputs.labels }}'
+        - '${{ nodes.classify.outputs.refs }}'
+outputs:
+  marker: ${{ inputs.marker }}
+  findings: ${{ nodes.classify.outputs.findings }}
+  labels: ${{ nodes.classify.outputs.labels }}
+  refs: ${{ nodes.classify.outputs.refs }}
+`, validatorDir))
+
+	parentDir := filepath.Join(home.Workflows(), "fanout-parent")
+	writePackageFile(t, parentDir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: fanout-parent
+version: 1.0.0
+inputs:
+  items: {type: array, required: true}
+nodes:
+  branches:
+    for_each:
+      items: ${{ inputs.items }}
+      key: ${{ item }}
+    workflow: classify-item
+    with:
+      marker: ${{ item }}
+  finalize:
+    uses: core.command
+    needs: [branches]
+    with:
+      command: /bin/sh
+      args: ['-c', 'echo "advanced" >> %s']
+outputs:
+  results: ${{ nodes.branches.outputs }}
+`, parentLog))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
+	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	worker := newLibraryReconciler(home)
+	worker.reconcile(ctx)
+	sessions := NewSessionManager(st, home.State)
+	runs := NewRunManagerWithHostBinary(home, st, sessions, hostBin)
+	defer runs.CloseHosts()
+
+	runner := &workflowRunner{
+		ctx:           runnerCtx,
+		state:         st,
+		library:       worker,
+		runs:          runs,
+		cancellations: make(map[string]context.CancelFunc),
+		cliBinary:     cliBin,
+	}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
+
+	var digest string
+	for _, entry := range worker.snapshot().Entries {
+		if entry.ID == "fanout-parent" && entry.Status == "ready" {
+			digest = entry.Digest
+		}
+	}
+	if digest == "" {
+		t.Fatalf("fanout-parent not ready: %+v", worker.snapshot().Entries)
+	}
+
+	req := workflowLaunchRequest{
+		RequestID:      "incident-fanout-3",
+		WorkflowID:     "fanout-parent",
+		ExpectedDigest: digest,
+		WorkDir:        workdir,
+		Inputs:         map[string]any{"items": []any{"alpha", "beta", "gamma"}},
+	}
+	spec, snap, err := runner.prepareLaunch(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := st.CreateWorkflowRun(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.start(run, spec, snap, req)
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var finalRun store.WorkflowRun
+	for {
+		finalRun, err = st.WorkflowRunByRequest(ctx, req.RequestID)
+		if err == nil && (finalRun.Status == store.Succeeded || finalRun.Status == store.Failed) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for fan-out run: %+v", finalRun)
+		case <-ticker.C:
+		}
+	}
+	if finalRun.Status != store.Succeeded {
+		var runErr string
+		_ = st.DB().QueryRowContext(ctx, `SELECT error FROM workflow_runs WHERE run_id=?`, finalRun.RunID).Scan(&runErr)
+		t.Fatalf("fan-out run status = %s, want succeeded (error=%q)", finalRun.Status, runErr)
+	}
+
+	for _, marker := range []string{"alpha", "beta", "gamma"} {
+		data, err := os.ReadFile(filepath.Join(validatorDir, marker+".txt"))
+		if err != nil {
+			t.Fatalf("validator for %s did not run: %v", marker, err)
+		}
+		got := strings.TrimSpace(string(data))
+		want := fmt.Sprintf("marker=%s findings=[f-%s-1 f-%s-2] labels=[l-%s] refs=[r-%s]", marker, marker, marker, marker, marker)
+		if got != want {
+			t.Fatalf("validator %s got %q, want %q", marker, got, want)
+		}
+	}
+
+	parentData, err := os.ReadFile(parentLog)
+	if err != nil {
+		t.Fatalf("parent finalize did not run: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(parentData)), "\n")
+	if len(lines) != 1 || lines[0] != "advanced" {
+		t.Fatalf("parent advanced %d times (%q), want exactly 1", len(lines), string(parentData))
+	}
+}
+
+func TestWorkflowHarnessValidationRetriesConflictsScopeRemovalCancellationAndCommitFailure(t *testing.T) {
+	home := shortSocketTestHome(t)
+	cliBin := buildFlowsCLI(t)
+	hostBin := buildFlowsHost(t)
+	workdir := t.TempDir()
+
+	// Helper fixture script that waits for external HTTP submissions (via ready file) so we can
+	// deterministically control live-scope retries, conflicts, lost HTTP acks, cancellation, and commit failures.
+	script := filepath.Join(workdir, "codex-controlled")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+case "$1" in
+--version) echo 'codex-fixture 0.172.0'; exit 0 ;;
+--help) echo 'resume --ask-for-approval --sandbox --no-daemon'; exit 0 ;;
+esac
+ready=""
+for arg in "$@"; do
+  case "$arg" in
+  *"READY_FILE="*)
+    ready=$(printf '%s' "$arg" | sed -n 's/.*READY_FILE=\([^[:space:]]*\).*/\1/p')
+    ;;
+  esac
+done
+printf '%s\n%s\n' "$FLOWS_ATTEMPT_ID" "$FLOWS_ATTEMPT_TOKEN" > "${ready}.tmp"
+mv "${ready}.tmp" "$ready"
+while :; do sleep 0.05; done
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := config.LoadSettings(home.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Harnesses = map[harness.Kind]config.HarnessSettings{
+		harness.KindCodex: {Executable: script, CodexApprovalPolicy: "never", CodexSandboxMode: "danger-full-access"},
+	}
+	if _, err := config.SaveSettings(home.Settings(), settings.Revision, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(home.Workflows(), "commit-contract")
+	writePackageFile(t, dir, "workflow.yaml", `schema: flows/v1
+id: commit-contract
+version: 1.0.0
+inputs:
+  ready_file: {type: string, required: true}
+  consumer_log: {type: string, required: true}
+nodes:
+  producer:
+    uses: core.harness
+    with:
+      harness: codex
+      prompt: "READY_FILE=${{ inputs.ready_file }}"
+    outputs:
+      approved: {type: boolean, required: true}
+      count: {type: integer, required: true}
+      tags: {type: array, required: true, items: {type: string}}
+  consumer:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args: ['-c', 'printf "run:%s:%s\n" "$1" "$2" >> "$3"', '--', '${{ nodes.producer.outputs.approved }}', '${{ nodes.producer.outputs.count }}', '${{ inputs.consumer_log }}']
+outputs:
+  approved: ${{ nodes.producer.outputs.approved }}
+  count: ${{ nodes.producer.outputs.count }}
+`)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
+	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	worker := newLibraryReconciler(home)
+	worker.reconcile(ctx)
+	sessions := NewSessionManager(st, home.State)
+	runs := NewRunManagerWithHostBinary(home, st, sessions, hostBin)
+	defer runs.CloseHosts()
+
+	runner := &workflowRunner{
+		ctx:           runnerCtx,
+		state:         st,
+		library:       worker,
+		runs:          runs,
+		cancellations: make(map[string]context.CancelFunc),
+		cliBinary:     cliBin,
+	}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
+
+	digest := worker.snapshot().Entries[0].Digest
+	startRun := func(reqID, readyFile, consumerLog string) (store.WorkflowRun, string, string) {
+		t.Helper()
+		req := workflowLaunchRequest{
+			RequestID: reqID, WorkflowID: "commit-contract", ExpectedDigest: digest, WorkDir: workdir,
+			Inputs: map[string]any{"ready_file": readyFile, "consumer_log": consumerLog},
+		}
+		spec, snap, err := runner.prepareLaunch(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, _, err := st.CreateWorkflowRun(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.start(run, spec, snap, req)
+		var raw []byte
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if raw, err = os.ReadFile(readyFile); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", readyFile)
+			case <-ticker.C:
+			}
+		}
+		parts := strings.Fields(string(raw))
+		return run, parts[0], parts[1]
+	}
+
+	postResult := func(attemptID, token, outputJSON string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"attempt_id":%q,"token":%q,"output":%s}`, attemptID, token, outputJSON)
+		res := httptest.NewRecorder()
+		runner.submitHarnessResult(res, httptest.NewRequest(http.MethodPost, "/v1/workflows/result", strings.NewReader(body)))
+		return res
+	}
+
+	waitStatus := func(reqID string, want store.Status) store.WorkflowRun {
+		t.Helper()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			run, err := st.WorkflowRunByRequest(ctx, reqID)
+			if err == nil && run.Status == want {
+				return run
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s status=%s (got %+v)", reqID, want, run)
+			case <-ticker.C:
+			}
+		}
+	}
+
+	// --- Scenario A: Live-scope validation, correction, lost HTTP ack retry, conflict, and post-scope-removal rejection ---
+	// First test direct live-scope behavior with a synthetic scope so scope stays live across retry & conflict.
+	outboxLive, err := host.NewOutbox(home.State, "live-scope-attempt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := harnessResultSchema(workflow.PortSpec{Fields: map[string]workflow.OutputFieldSpec{
+		"approved": {Type: "boolean", Required: true},
+		"count":    {Type: "integer", Required: true},
+		"tags":     {Type: "array", Required: true, Items: &struct {
+			Type string `yaml:"type" json:"type"`
+		}{Type: "string"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveScope := &harnessResultScope{token: "tok-live", schema: schema, outbox: outboxLive, result: make(chan json.RawMessage, 1)}
+	runner.mu.Lock()
+	if runner.results == nil {
+		runner.results = make(map[string]*harnessResultScope)
+	}
+	runner.results["live-scope-attempt"] = liveScope
+	runner.mu.Unlock()
+
+	// Missing required field -> 422, outbox empty, correctable.
+	if res := postResult("live-scope-attempt", "tok-live", `{"approved":true,"count":2}`); res.Code != 422 {
+		t.Fatalf("missing field status = %d, want 422 (%s)", res.Code, res.Body)
+	}
+	// Wrong field types (float for integer, wrong array item type) -> 422, outbox empty, correctable.
+	if res := postResult("live-scope-attempt", "tok-live", `{"approved":true,"count":1.5,"tags":["ok"]}`); res.Code != 422 {
+		t.Fatalf("float for integer status = %d, want 422 (%s)", res.Code, res.Body)
+	}
+	if res := postResult("live-scope-attempt", "tok-live", `{"approved":true,"count":2,"tags":[123]}`); res.Code != 422 {
+		t.Fatalf("wrong array item type status = %d, want 422 (%s)", res.Code, res.Body)
+	}
+	if pending, _ := outboxLive.Pending(); len(pending) != 0 {
+		t.Fatalf("invalid submissions captured to outbox: %+v", pending)
+	}
+
+	// Valid submission -> 200 with saved_locally receipt.
+	firstRes := postResult("live-scope-attempt", "tok-live", `{"approved":true,"count":2,"tags":["ok"]}`)
+	if firstRes.Code != 200 {
+		t.Fatalf("valid submission status = %d: %s", firstRes.Code, firstRes.Body)
+	}
+	var receipt1 harnessResultReceipt
+	if err := json.Unmarshal(firstRes.Body.Bytes(), &receipt1); err != nil {
+		t.Fatal(err)
+	}
+	if receipt1.State != "saved_locally" || receipt1.AttemptID != "live-scope-attempt" || receipt1.Digest == "" || receipt1.SavedAt == 0 {
+		t.Fatalf("unexpected saved receipt: %+v", receipt1)
+	}
+
+	// Lost HTTP acknowledgment while scope is live -> identical authenticated retry returns same saved receipt.
+	retryRes := postResult("live-scope-attempt", "tok-live", `{"tags":["ok"],"count":2,"approved":true}`)
+	if retryRes.Code != 200 {
+		t.Fatalf("identical retry status = %d: %s", retryRes.Code, retryRes.Body)
+	}
+	var receipt2 harnessResultReceipt
+	if err := json.Unmarshal(retryRes.Body.Bytes(), &receipt2); err != nil {
+		t.Fatal(err)
+	}
+	if receipt2 != receipt1 {
+		t.Fatalf("retry receipt %+v != original receipt %+v", receipt2, receipt1)
+	}
+
+	// Conflicting payload while scope is live -> 409 Conflict.
+	if res := postResult("live-scope-attempt", "tok-live", `{"approved":false,"count":2,"tags":["ok"]}`); res.Code != 409 {
+		t.Fatalf("conflicting resubmission status = %d, want 409 (%s)", res.Code, res.Body)
+	}
+	runner.mu.Lock()
+	delete(runner.results, "live-scope-attempt")
+	runner.mu.Unlock()
+
+	// --- Scenario B: End-to-end commit, single dispatch, and lost HTTP ack AFTER scope removal ---
+	consumerLogB := filepath.Join(workdir, "consumer-b.log")
+	runB, attB, tokB := startRun("commit-ok", filepath.Join(workdir, "ready-b.txt"), consumerLogB)
+
+	// Invalid first attempt does not dispatch consumer.
+	if res := postResult(attB, tokB, `{"approved":"yes","count":3,"tags":["x"]}`); res.Code != 422 {
+		t.Fatalf("wrong boolean type status = %d, want 422", res.Code)
+	}
+	if _, err := os.Stat(consumerLogB); !os.IsNotExist(err) {
+		t.Fatalf("consumer started after invalid submission")
+	}
+
+	// Valid submission commits and dispatches consumer once.
+	if res := postResult(attB, tokB, `{"approved":true,"count":3,"tags":["x"]}`); res.Code != 200 {
+		t.Fatalf("valid commit submission status = %d: %s", res.Code, res.Body)
+	}
+	waitStatus("commit-ok", store.Succeeded)
+
+	// Wait until scope is removed, then test BOTH identical retry (lost HTTP ack) and conflicting retry after scope removal.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	for {
+		runner.mu.Lock()
+		_, stillLive := runner.results[attB]
+		runner.mu.Unlock()
+		if !stillLive {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("scope was never removed")
+		case <-ticker.C:
+		}
+	}
+	ticker.Stop()
+
+	if res := postResult(attB, tokB, `{"approved":true,"count":3,"tags":["x"]}`); res.Code != 403 {
+		t.Fatalf("post-removal identical retry status = %d, want 403", res.Code)
+	}
+	if res := postResult(attB, tokB, `{"approved":false,"count":9,"tags":["y"]}`); res.Code != 403 {
+		t.Fatalf("post-removal conflicting retry status = %d, want 403", res.Code)
+	}
+	var storedB string
+	if err := st.DB().QueryRowContext(ctx, `SELECT outputs_json FROM workflow_steps WHERE run_id=? AND step_id='producer'`, runB.RunID).Scan(&storedB); err != nil {
+		t.Fatal(err)
+	}
+	if storedB != `{"approved":true,"count":3,"tags":["x"]}` {
+		t.Fatalf("committed outputs changed after post-removal retries: %q", storedB)
+	}
+	logB, err := os.ReadFile(consumerLogB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSpace(string(logB)), "\n"); len(got) != 1 {
+		t.Fatalf("consumer dispatched %d times, want 1: %q", len(got), string(logB))
+	}
+
+	// --- Scenario C: Cancellation before submission ---
+	consumerLogC := filepath.Join(workdir, "consumer-c.log")
+	runC, attC, tokC := startRun("commit-cancel", filepath.Join(workdir, "ready-c.txt"), consumerLogC)
+	if !runner.cancelNode(runC.NodeID) {
+		t.Fatal("expected cancelNode to cancel running workflow")
+	}
+	waitStatus("commit-cancel", store.Cancelled)
+	if res := postResult(attC, tokC, `{"approved":true,"count":1,"tags":["c"]}`); res.Code != 403 {
+		t.Fatalf("submission after cancellation status = %d, want 403", res.Code)
+	}
+	if _, err := os.Stat(consumerLogC); !os.IsNotExist(err) {
+		t.Fatalf("consumer ran after cancellation")
+	}
+	var nonNullC int
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM workflow_steps WHERE run_id=? AND step_id='producer' AND outputs_json IS NOT NULL`, runC.RunID).Scan(&nonNullC); err != nil {
+		t.Fatal(err)
+	}
+	if nonNullC != 0 {
+		t.Fatalf("cancelled step wrote outputs_json")
+	}
+
+	// --- Scenario D: Commit failure (attempt no longer active when SQLite commit runs) ---
+	consumerLogD := filepath.Join(workdir, "consumer-d.log")
+	runD, attD, tokD := startRun("commit-fail", filepath.Join(workdir, "ready-d.txt"), consumerLogD)
+	var producerNodeD string
+	if err := st.DB().QueryRowContext(ctx, `SELECT node_id FROM workflow_steps WHERE run_id=? AND step_id='producer'`, runD.RunID).Scan(&producerNodeD); err != nil {
+		t.Fatal(err)
+	}
+	// Mark the node interrupted in SQLite BEFORE submitting result so outbox captures locally,
+	// but CompleteWorkflowAttempt rejects the commit (attempt no longer active).
+	if err := st.Transition(ctx, producerNodeD, store.Interrupted, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res := postResult(attD, tokD, `{"approved":true,"count":4,"tags":["d"]}`); res.Code != 200 {
+		t.Fatalf("outbox capture status = %d, want 200 (%s)", res.Code, res.Body)
+	}
+	waitStatus("commit-fail", store.Failed)
+	if _, err := os.Stat(consumerLogD); !os.IsNotExist(err) {
+		t.Fatalf("consumer started despite uncommitted producer")
+	}
+	var nonNullD int
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM workflow_steps WHERE run_id=? AND step_id='producer' AND outputs_json IS NOT NULL`, runD.RunID).Scan(&nonNullD); err != nil {
+		t.Fatal(err)
+	}
+	if nonNullD != 0 {
+		t.Fatalf("uncommitted producer wrote outputs_json")
+	}
+	obD, err := host.NewOutbox(home.State, attD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pendingD, err := obD.Pending(); err != nil || len(pendingD) != 1 {
+		t.Fatalf("expected outbox receipt to remain pending after commit failure, got %+v (%v)", pendingD, err)
+	}
+}
