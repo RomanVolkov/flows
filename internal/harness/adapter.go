@@ -57,6 +57,7 @@ type Capabilities struct {
 	SupportedApprovals    []string `json:"supported_approvals,omitempty"`
 	SupportedSandboxes    []string `json:"supported_sandboxes,omitempty"`
 	SupportsCallbackEnv   bool     `json:"supports_callback_env"`
+	SupportsNoDaemon      bool     `json:"supports_no_daemon,omitempty"`
 }
 
 // Profile holds harness-specific policy settings. Claude permission mode,
@@ -146,9 +147,24 @@ func runProbeCommand(ctx context.Context, binary string, args ...string) (string
 	return strings.TrimSpace(string(out)), nil
 }
 
+var callbackEnvKeys = map[string]bool{
+	"FLOWS_WORKFLOW_SOCKET": true,
+	"FLOWS_ATTEMPT_ID":      true,
+	"FLOWS_ATTEMPT_TOKEN":   true,
+}
+
 func mergeCallbackEnv(base []string, extra map[string]string) []string {
-	env := make([]string, 0, len(base)+len(extra)+1)
-	env = append(env, base...)
+	env := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && (callbackEnvKeys[name] || extra[name] != "") {
+			continue
+		}
+		if _, overridden := extra[name]; ok && overridden {
+			continue
+		}
+		env = append(env, entry)
+	}
 	keys := make([]string, 0, len(extra))
 	for k := range extra {
 		keys = append(keys, k)

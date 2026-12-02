@@ -44,7 +44,7 @@ func TestProbeMissingAndUnsupportedModes(t *testing.T) {
 
 	binDir := t.TempDir()
 	claudeBin := writeFixtureCLI(t, binDir, "claude", "2.1.311 (Claude Code)", "--permission-mode --resume --session-id --mcp-config")
-	codexBin := writeFixtureCLI(t, binDir, "codex", "codex-cli 0.172.0", "resume --ask-for-approval --sandbox")
+	codexBin := writeFixtureCLI(t, binDir, "codex", "codex-cli 0.172.0", "resume --ask-for-approval --sandbox --no-daemon")
 	agyBin := writeFixtureCLI(t, binDir, "agy", "1.5.18", "--mode --conversation --resume")
 
 	cAdp, _ := ForKind(KindClaude)
@@ -84,7 +84,7 @@ func TestBuildLaunchEmptyPromptResumeAndFallback(t *testing.T) {
 	workDir := t.TempDir()
 
 	claudeBin := writeFixtureCLI(t, binDir, "claude", "2.1.311", "--permission-mode --resume --session-id --mcp-config")
-	codexBin := writeFixtureCLI(t, binDir, "codex", "codex-cli 0.172.0", "resume --ask-for-approval --sandbox")
+	codexBin := writeFixtureCLI(t, binDir, "codex", "codex-cli 0.172.0", "resume --ask-for-approval --sandbox --no-daemon")
 	agyBin := writeFixtureCLI(t, binDir, "agy", "1.5.18", "--mode --conversation")
 
 	cAdp, _ := ForKind(KindClaude)
@@ -276,5 +276,98 @@ func TestTranscriptStoreAndInteractiveHostReopen(t *testing.T) {
 	}
 	if !slices.Contains(resumeLaunch.Argv, "--conversation") || !slices.Contains(resumeLaunch.Argv, "conv-12345678") {
 		t.Fatalf("expected resume args, got %v", resumeLaunch.Argv)
+	}
+}
+
+func TestCodexNoDaemonAndScopedCallbackEnv(t *testing.T) {
+	ctx := context.Background()
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	codexWithFlag := writeFixtureCLI(t, binDir, "codex-new", "codex-cli 0.172.0", "resume --ask-for-approval --sandbox --no-daemon")
+	codexWithoutFlag := writeFixtureCLI(t, binDir, "codex-old", "codex-cli 0.100.0", "resume --ask-for-approval --sandbox")
+
+	adp, err := ForKind(KindCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capsNew, err := adp.Probe(ctx, codexWithFlag)
+	if err != nil || !capsNew.SupportsNoDaemon {
+		t.Fatalf("expected SupportsNoDaemon=true, got caps=%+v err=%v", capsNew, err)
+	}
+	capsOld, err := adp.Probe(ctx, codexWithoutFlag)
+	if err != nil || capsOld.SupportsNoDaemon {
+		t.Fatalf("expected SupportsNoDaemon=false, got caps=%+v err=%v", capsOld, err)
+	}
+
+	prof := Profile{Harness: KindCodex, CodexApprovalPolicy: "never", CodexSandboxMode: "danger-full-access"}
+
+	// Without callback env, --no-daemon is not passed.
+	plain, err := adp.BuildLaunch(capsNew, LaunchSpec{Harness: KindCodex, WorkDir: workDir, Profile: prof, Prompt: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plain.Argv, "--no-daemon") {
+		t.Fatalf("did not expect --no-daemon without callback env: %v", plain.Argv)
+	}
+
+	// With callback env, --no-daemon is passed and inherited callback vars are replaced cleanly.
+	t.Setenv("FLOWS_ATTEMPT_ID", "stale-attempt")
+	t.Setenv("FLOWS_ATTEMPT_TOKEN", "stale-token")
+	t.Setenv("FLOWS_WORKFLOW_SOCKET", "/tmp/stale.sock")
+
+	scoped, err := adp.BuildLaunch(capsNew, LaunchSpec{
+		Harness: KindCodex,
+		WorkDir: workDir,
+		Profile: prof,
+		Prompt:  "submit result",
+		CallbackEnv: map[string]string{
+			"FLOWS_ATTEMPT_ID":      "fresh-attempt",
+			"FLOWS_ATTEMPT_TOKEN":   "fresh-token",
+			"FLOWS_WORKFLOW_SOCKET": "/tmp/fresh.sock",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(scoped.Argv, "--no-daemon") {
+		t.Fatalf("expected --no-daemon for callback launch: %v", scoped.Argv)
+	}
+	if !strings.Contains(scoped.LaunchMode, "no_daemon=true") {
+		t.Fatalf("expected no_daemon=true in launch mode: %q", scoped.LaunchMode)
+	}
+	for _, entry := range scoped.Env {
+		if strings.Contains(entry, "stale-attempt") || strings.Contains(entry, "stale-token") || strings.Contains(entry, "/tmp/stale.sock") {
+			t.Fatalf("stale callback env leaked into launch: %s", entry)
+		}
+	}
+	if !slices.Contains(scoped.Env, "FLOWS_ATTEMPT_ID=fresh-attempt") ||
+		!slices.Contains(scoped.Env, "FLOWS_ATTEMPT_TOKEN=fresh-token") ||
+		!slices.Contains(scoped.Env, "FLOWS_WORKFLOW_SOCKET=/tmp/fresh.sock") {
+		t.Fatalf("fresh callback env missing from launch")
+	}
+
+	// Standalone launch strips inherited callback env so unrelated sessions cannot submit results.
+	stripped, err := adp.BuildLaunch(capsNew, LaunchSpec{Harness: KindCodex, WorkDir: workDir, Profile: prof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range stripped.Env {
+		if strings.HasPrefix(entry, "FLOWS_ATTEMPT_ID=") || strings.HasPrefix(entry, "FLOWS_ATTEMPT_TOKEN=") || strings.HasPrefix(entry, "FLOWS_WORKFLOW_SOCKET=") {
+			t.Fatalf("inherited callback env was not stripped from non-callback launch: %s", entry)
+		}
+	}
+
+	// Older Codex without --no-daemon support omits the flag.
+	oldLaunch, err := adp.BuildLaunch(capsOld, LaunchSpec{
+		Harness:     KindCodex,
+		WorkDir:     workDir,
+		Profile:     prof,
+		CallbackEnv: map[string]string{"FLOWS_ATTEMPT_ID": "att"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(oldLaunch.Argv, "--no-daemon") {
+		t.Fatalf("did not expect --no-daemon when unsupported: %v", oldLaunch.Argv)
 	}
 }

@@ -37,6 +37,7 @@ func (codexAdapter) Probe(ctx context.Context, binary string) (Capabilities, err
 		SupportedApprovals:    append([]string(nil), defaultCodexApprovals...),
 		SupportedSandboxes:    append([]string(nil), defaultCodexSandboxes...),
 		SupportsCallbackEnv:   true,
+		SupportsNoDaemon:      strings.Contains(helpOut, "--no-daemon"),
 	}, nil
 }
 
@@ -60,6 +61,11 @@ func (a codexAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedL
 	}
 
 	argv := []string{caps.BinaryPath}
+	if len(spec.CallbackEnv) > 0 && caps.SupportsNoDaemon {
+		// Interactive Codex attaches to a shared background app-server-daemon by
+		// default, which does not inherit per-attempt callback environment vars.
+		argv = append(argv, "--no-daemon")
+	}
 	if resume {
 		argv = append(argv, "resume", convID)
 	}
@@ -77,6 +83,9 @@ func (a codexAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedL
 	}
 
 	modeParts := []string{"interactive"}
+	if len(spec.CallbackEnv) > 0 && caps.SupportsNoDaemon {
+		modeParts = append(modeParts, "no_daemon=true")
+	}
 	if resume {
 		modeParts = append(modeParts, "resume")
 	}

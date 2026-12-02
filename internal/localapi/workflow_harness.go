@@ -107,7 +107,8 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	if err != nil {
 		return nil, err
 	}
-	profile := config.ProfileFromSettings(adapter.Kind(), settings)
+	configured := config.ProfileFromSettings(adapter.Kind(), settings)
+	profile := config.ResolveEffectiveProfile(adapter.Kind(), nil, nil, &configured)
 	caps, err := adapter.Probe(ctx, profile.Executable)
 	if err != nil {
 		return nil, err

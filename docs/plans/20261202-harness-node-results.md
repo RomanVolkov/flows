@@ -26,9 +26,9 @@ Start with a harmless producer and consumer on the tagged build. Follow the firs
 
 **Files:** affected adapter under `internal/harness/`, `internal/localapi/workflow_harness.go`, and, if needed, `internal/bridge/`.
 
-- [ ] For missing callback context, deliver only the required per-attempt context to the submitting process. For socket failure, verify the supported local transport under the provider's configured sandbox. For lost receiver state, proceed to Task 4. If reproduction fails, retain diagnostics and report that the incident cause remains open.
-- [ ] If a dedicated result tool is needed, wire it into the actual provider launch, bind it to one attempt and route it through the existing submission handler. Verify it works with the provider's normal permissions. Never put the token in the prompt or disable global environment filtering.
-- [ ] Test successful submission and rejected foreign credentials, plus the missing-output host exit. Repeat the real-provider fixture on the changed build using the original launch settings.
+- [x] For missing callback context, deliver only the required per-attempt context to the submitting process. For socket failure, verify the supported local transport under the provider's configured sandbox. For lost receiver state, proceed to Task 4. If reproduction fails, retain diagnostics and report that the incident cause remains open.
+- [x] If a dedicated result tool is needed, wire it into the actual provider launch, bind it to one attempt and route it through the existing submission handler. Verify it works with the provider's normal permissions. Never put the token in the prompt or disable global environment filtering.
+- [x] Test successful submission and rejected foreign credentials, plus the missing-output host exit. Repeat the real-provider fixture on the changed build using the original launch settings.
 
 ### Task 3: Verify the producer-to-consumer commit
 

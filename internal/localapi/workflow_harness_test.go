@@ -515,7 +515,16 @@ func TestWorkflowHarnessRealProviderFixture(t *testing.T) {
 			}
 			settings := config.DefaultSettings()
 			prof := config.ProfileFromSettings(kind, settings)
-			launchPreview, err := adapter.BuildLaunch(caps, harness.LaunchSpec{Profile: prof, WorkDir: t.TempDir(), Prompt: "probe"})
+			launchPreview, err := adapter.BuildLaunch(caps, harness.LaunchSpec{
+				Profile: prof,
+				WorkDir: t.TempDir(),
+				Prompt:  "probe",
+				CallbackEnv: map[string]string{
+					"FLOWS_WORKFLOW_SOCKET": "redacted",
+					"FLOWS_ATTEMPT_ID":      "redacted",
+					"FLOWS_ATTEMPT_TOKEN":   "redacted",
+				},
+			})
 			if err != nil {
 				t.Fatalf("build launch preview: %v", err)
 			}
@@ -619,7 +628,7 @@ outputs:
 				case <-ctx.Done():
 					screen := readPreview()
 					t.Logf("provider=%s timeout screen:\n%s", kind, screen)
-					if strings.Contains(screen, "OAuth") || strings.Contains(screen, "authenticate") || strings.Contains(screen, "login") || strings.Contains(screen, "Sign in") || strings.Contains(screen, "Select login method") || strings.Contains(screen, "Let's get started") || strings.Contains(screen, "Welcome to Claude Code") {
+					if strings.Contains(screen, "OAuth") || strings.Contains(screen, "authenticate") || strings.Contains(screen, "login") || strings.Contains(screen, "Sign in") || strings.Contains(screen, "Select login method") || strings.Contains(screen, "Let's get started") || strings.Contains(screen, "Let'sgetstarted") || strings.Contains(screen, "Welcome to Claude Code") || strings.Contains(screen, "WelcometoClaudeCode") {
 						t.Logf("UNVERIFIED provider=%s auth/config unavailable", kind)
 						t.Skipf("provider %s unavailable (auth/onboarding required)", kind)
 					}
@@ -655,5 +664,184 @@ outputs:
 				t.Fatalf("provider=%s unexpected consumer output: %q", kind, string(consumed))
 			}
 		})
+	}
+}
+
+func TestWorkflowHarnessSubmissionForeignCredentialsAndMissingOutputExit(t *testing.T) {
+	home := shortSocketTestHome(t)
+	cliBin := buildFlowsCLI(t)
+	hostBin := buildFlowsHost(t)
+	workdir := t.TempDir()
+	consumedForeign := filepath.Join(workdir, "consumed-foreign.txt")
+	consumedMissing := filepath.Join(workdir, "consumed-missing.txt")
+	foreignErrFile := filepath.Join(workdir, "foreign.err")
+	foreignExitFile := filepath.Join(workdir, "foreign.exit")
+	validOutFile := filepath.Join(workdir, "valid.out")
+	argvFile := filepath.Join(workdir, "codex.argv")
+
+	script := filepath.Join(workdir, "codex-transport-fixture")
+	scriptBody := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+--version) echo 'codex-fixture 0.172.0'; exit 0 ;;
+--help) echo 'resume --ask-for-approval --sandbox --no-daemon'; exit 0 ;;
+esac
+printf '%%s\n' "$@" > %q
+case "$*" in
+*"missing-output-exit"*)
+  exit 0
+  ;;
+esac
+# 1. Try submitting with foreign token (must be rejected with 403).
+printf '{"approved":false,"item_id":"foreign"}' | FLOWS_ATTEMPT_TOKEN="foreign-token-secret" %q bridge result - 2>%q
+echo "$?" > %q
+# 2. Submit with real scoped credentials (must succeed).
+printf '{"approved":true,"item_id":"valid-01"}' | %q bridge result - > %q
+while :; do sleep 0.05; done
+`, argvFile, cliBin, foreignErrFile, foreignExitFile, cliBin, validOutFile)
+	if err := os.WriteFile(script, []byte(scriptBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := config.LoadSettings(home.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Harnesses = map[harness.Kind]config.HarnessSettings{
+		harness.KindCodex: {
+			Executable:          script,
+			CodexApprovalPolicy: "never",
+			CodexSandboxMode:    "danger-full-access",
+		},
+	}
+	if _, err := config.SaveSettings(home.Settings(), settings.Revision, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(home.Workflows(), "transport-check")
+	writePackageFile(t, dir, "workflow.yaml", `schema: flows/v1
+id: transport-check
+version: 1.0.0
+inputs:
+  mode: {type: string, required: true}
+  out_file: {type: string, required: true}
+nodes:
+  producer:
+    uses: core.harness
+    with:
+      harness: codex
+      prompt: "mode=${{ inputs.mode }}"
+    outputs:
+      approved: {type: boolean, required: true}
+      item_id: {type: string, required: true}
+  consumer:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args: ['-c', 'printf "approved=%s item_id=%s\n" "$1" "$2" > "$3"', '--', '${{ nodes.producer.outputs.approved }}', '${{ nodes.producer.outputs.item_id }}', '${{ inputs.out_file }}']
+outputs:
+  approved: ${{ nodes.producer.outputs.approved }}
+  item_id: ${{ nodes.producer.outputs.item_id }}
+`)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
+	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	worker := newLibraryReconciler(home)
+	worker.reconcile(ctx)
+	sessions := NewSessionManager(st, home.State)
+	runs := NewRunManagerWithHostBinary(home, st, sessions, hostBin)
+	defer runs.CloseHosts()
+
+	runner := &workflowRunner{
+		ctx:           runnerCtx,
+		state:         st,
+		library:       worker,
+		runs:          runs,
+		cancellations: make(map[string]context.CancelFunc),
+		cliBinary:     cliBin,
+	}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
+
+	digest := worker.snapshot().Entries[0].Digest
+	launch := func(reqID, mode, outFile string) store.WorkflowRun {
+		t.Helper()
+		req := workflowLaunchRequest{
+			RequestID:      reqID,
+			WorkflowID:     "transport-check",
+			ExpectedDigest: digest,
+			WorkDir:        workdir,
+			Inputs:         map[string]any{"mode": mode, "out_file": outFile},
+		}
+		spec, snap, err := runner.prepareLaunch(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, _, err := st.CreateWorkflowRun(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.start(run, spec, snap, req)
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			cur, err := st.WorkflowRunByRequest(ctx, reqID)
+			if err == nil && (cur.Status == store.Succeeded || cur.Status == store.Failed) {
+				return cur
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", reqID)
+			case <-ticker.C:
+			}
+		}
+	}
+
+	// Case 1 & 2: Foreign token rejected, then valid scoped submission succeeds.
+	okRun := launch("transport-valid", "valid", consumedForeign)
+	if okRun.Status != store.Succeeded {
+		t.Fatalf("expected valid run to succeed, got %+v", okRun)
+	}
+	argvBytes, _ := os.ReadFile(argvFile)
+	if !strings.Contains(string(argvBytes), "--no-daemon") {
+		t.Fatalf("expected --no-daemon in launched codex argv: %q", string(argvBytes))
+	}
+	foreignExit, _ := os.ReadFile(foreignExitFile)
+	foreignErr, _ := os.ReadFile(foreignErrFile)
+	if strings.TrimSpace(string(foreignExit)) != "1" || !strings.Contains(string(foreignErr), "authorization rejected (invalid_attempt)") {
+		t.Fatalf("expected foreign credential rejection, got exit=%q err=%q", strings.TrimSpace(string(foreignExit)), string(foreignErr))
+	}
+	if strings.Contains(string(foreignErr), "foreign-token-secret") {
+		t.Fatalf("foreign token leaked in CLI stderr: %q", string(foreignErr))
+	}
+	validOut, _ := os.ReadFile(validOutFile)
+	if !strings.Contains(string(validOut), "Workflow result saved.") {
+		t.Fatalf("expected valid submission stdout, got %q", string(validOut))
+	}
+	consumed, err := os.ReadFile(consumedForeign)
+	if err != nil || strings.TrimSpace(string(consumed)) != "approved=true item_id=valid-01" {
+		t.Fatalf("unexpected consumer output: %q (%v)", string(consumed), err)
+	}
+
+	// Case 3: Host exits 0 without submitting required output -> workflow fails, consumer never runs.
+	failRun := launch("transport-missing-output", "missing-output-exit", consumedMissing)
+	if failRun.Status != store.Failed {
+		t.Fatalf("expected missing-output zero exit to fail workflow, got %+v", failRun)
+	}
+	if _, err := os.Stat(consumedMissing); !os.IsNotExist(err) {
+		t.Fatalf("consumer ran despite missing producer output: err=%v", err)
+	}
+	var stepErr string
+	if err := st.DB().QueryRowContext(ctx, `SELECT error FROM workflow_steps WHERE run_id=? AND step_id='producer'`, failRun.RunID).Scan(&stepErr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stepErr, "without submitting its required outputs") {
+		t.Fatalf("unexpected missing-output error: %q", stepErr)
 	}
 }
