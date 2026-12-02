@@ -205,7 +205,7 @@
         view = reveal(view, l.boxes.get(to)!, w, h)
       }
     }
-    if (e.key === 'r' && !e.metaKey && !e.ctrlKey) { // the picked nodes (or all) back where the layout puts them
+    if (e.key === 'r' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { // the picked nodes (or all) back where the layout puts them
       const next = { ...offsets }
       for (const id of selection.length ? selection : Object.keys(next)) delete next[id]
       offsets = next

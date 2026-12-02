@@ -31,7 +31,7 @@ import {autoRenameNode,renameStates} from './rename-state'
   </ul>
   <div class="buttons">
     {#if stoppable.length}<button disabled={busy} onclick={stop}>Stop {stoppable.length}</button>{/if}
-    {#if renameable.length}<button class="rename" disabled={busy||renamingCount===renameable.length} onclick={autoRenameSelected}><span aria-hidden="true">✦</span> {renamingCount?`Naming ${renamingCount}…`:`Auto rename ${renameable.length}`}</button>{/if}
+    {#if renameable.length}<button class="rename" title="Auto rename selected sessions (Shift+R)" aria-keyshortcuts="Shift+R" disabled={busy||renamingCount===renameable.length} onclick={autoRenameSelected}><span aria-hidden="true">✦</span> {renamingCount?`Naming ${renamingCount}…`:`Auto rename ${renameable.length}`}</button>{/if}
     <button disabled={busy} title="Remove them and everything under them (⌘⌫)" onclick={() => onremove(top)}>Remove {top.length}</button>
   </div>
   {#each errors as e}<p class="error mono">{e}</p>{/each}

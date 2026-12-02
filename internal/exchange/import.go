@@ -17,27 +17,28 @@ import (
 
 // BundleImportOptions controls conflict resolution and testing hooks.
 type BundleImportOptions struct {
-	AllowOverwrite bool
-	SideBySide     bool // keeps existing editable copy & active alias while storing new immutable revision
-	Catalog        *catalog.Registry
-	BeforeCommit   func() error // hook to simulate crash/restart during promotion
+	DeferToolPreparation bool // Desktop library reconciliation prepares imported tools.
+	AllowOverwrite       bool
+	SideBySide           bool // keeps existing editable copy & active alias while storing new immutable revision
+	Catalog              *catalog.Registry
+	BeforeCommit         func() error // hook to simulate crash/restart during promotion
 }
 
 // PromotionJournal records an in-flight bundle promotion for crash recovery.
 type PromotionJournal struct {
-	ID         string         `json:"id"`
-	Manifest   BundleManifest `json:"manifest"`
-	StageDir   string         `json:"stage_dir"`
-	State      string         `json:"state"` // "staged" | "committed"
-	UpdatedAt  int64          `json:"updated_at"`
+	ID        string         `json:"id"`
+	Manifest  BundleManifest `json:"manifest"`
+	StageDir  string         `json:"stage_dir"`
+	State     string         `json:"state"` // "staged" | "committed"
+	UpdatedAt int64          `json:"updated_at"`
 }
 
 // BundleImportReceipt summarizes a completed atomic .flows import.
 type BundleImportReceipt struct {
-	Preview          BundlePreview `json:"preview"`
-	CatalogGeneration int64        `json:"catalog_generation"`
-	InstalledTools   []string      `json:"installed_tools,omitempty"`
-	RevisionDirs     []string      `json:"revision_dirs"`
+	Preview           BundlePreview `json:"preview"`
+	CatalogGeneration int64         `json:"catalog_generation"`
+	InstalledTools    []string      `json:"installed_tools,omitempty"`
+	RevisionDirs      []string      `json:"revision_dirs"`
 }
 
 // ImportBundle stages a verified .flows archive, builds any bundled tools offline,
@@ -49,6 +50,9 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 	prev, err := PreviewBundle(home, sourcePath)
 	if err != nil {
 		return BundleImportReceipt{}, err
+	}
+	if !prev.EngineCompatible {
+		return BundleImportReceipt{}, fmt.Errorf("incompatible bundle: %s", prev.Manifest.EngineCompatibility)
 	}
 	if prev.Status == library.StatusConflict && !opts.AllowOverwrite && !opts.SideBySide {
 		return BundleImportReceipt{}, fmt.Errorf("%w: %s", library.ErrConflict, prev.Manifest.EntryID)
@@ -70,15 +74,31 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			return BundleImportReceipt{}, err
 		}
-		if err := os.WriteFile(target, data, 0600); err != nil {
+		mode := os.FileMode(0600)
+		if prev.executables[rel] {
+			mode = 0700
+		}
+		if err := os.WriteFile(target, data, mode); err != nil {
 			return BundleImportReceipt{}, err
 		}
 	}
 
+	for _, pkg := range prev.Manifest.Packages {
+		if pkg.Kind != "workflow" && pkg.Kind != "tool" {
+			continue
+		}
+		info, err := library.Preview(home, filepath.Join(stageRoot, filepath.FromSlash(pkg.Path)))
+		if err != nil {
+			return BundleImportReceipt{}, err
+		}
+		if string(info.Kind) != pkg.Kind || info.ID != pkg.ID || info.Version != pkg.Version {
+			return BundleImportReceipt{}, fmt.Errorf("%w: package metadata mismatch for %s", ErrMalformedBundle, pkg.ID)
+		}
+	}
 	// Build any bundled tool packages before promotion (cancelable mid-build).
 	var builtTools []string
 	for _, pkg := range prev.Manifest.Packages {
-		if pkg.Kind != "tool" {
+		if pkg.Kind != "tool" || opts.DeferToolPreparation {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -139,17 +159,18 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 		}
 		revDirs = append(revDirs, revDir)
 
-		if pkg.Kind == "workflow" {
-			targetDir := filepath.Join(home.Workflows(), pkg.ID)
-			if opts.SideBySide {
-				if _, err := os.Stat(targetDir); err == nil {
-					// Preserve existing editable copy and active alias on side-by-side conflict.
-					continue
-				}
+		targetDir := filepath.Join(home.Workflows(), pkg.ID)
+		if pkg.Kind == "tool" {
+			targetDir = filepath.Join(home.Tools(), pkg.ID)
+		}
+		if opts.SideBySide {
+			if _, err := os.Stat(targetDir); err == nil {
+				// Preserve existing editable copy and active alias on side-by-side conflict.
+				continue
 			}
-			if _, err := library.Import(home, pkgSrc, library.ImportOptions{AllowOverwrite: opts.AllowOverwrite}); err != nil {
-				return BundleImportReceipt{}, err
-			}
+		}
+		if _, err := library.Import(home, pkgSrc, library.ImportOptions{AllowOverwrite: opts.AllowOverwrite}); err != nil {
+			return BundleImportReceipt{}, err
 		}
 	}
 

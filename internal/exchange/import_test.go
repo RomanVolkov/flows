@@ -117,6 +117,20 @@ func main() {
 		t.Fatalf("expected context.Canceled on mid-build cancel, got %v", err)
 	}
 
+	// The desktop installs both editable packages for its normal library reconciler.
+	for i := 0; i < 2; i++ {
+		receipt, err := exchange.ImportBundle(ctx, home, archivePath, exchange.BundleImportOptions{DeferToolPreparation: true})
+		if err != nil || len(receipt.RevisionDirs) != 2 {
+			t.Fatalf("desktop import %d: %+v, %v", i, receipt, err)
+		}
+		if i == 1 && receipt.Preview.Status != library.StatusIdentical {
+			t.Fatalf("repeat import: %s", receipt.Preview.Status)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home.Tools(), "demo", "tool.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
 	// Import workflow-only archive + side-by-side conflict + journal recovery.
 	wfOnlyDir := filepath.Join(t.TempDir(), "wfonly")
 	_ = os.MkdirAll(wfOnlyDir, 0700)

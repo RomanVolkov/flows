@@ -74,6 +74,15 @@
      shortcutsOpen = true
      return
    }
+   if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'r') {
+     if (term || creating || removing || document.querySelector('[role="dialog"], dialog[open]')) return
+     const rename = document.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Shift+R"]:enabled')
+     if (rename) {
+       e.preventDefault()
+       if (!e.repeat) rename.click()
+     }
+     return
+   }
    if (!e.metaKey || e.defaultPrevented || term || creating || removing || document.querySelector('[role="dialog"], dialog[open]')) return
    if (e.key === '.') settingsOpen = true
    else if (e.key.toLowerCase() === 'n') creating = true

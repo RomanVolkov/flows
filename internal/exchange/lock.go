@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/romanvolkov/flows/internal/catalog"
+	"github.com/romanvolkov/flows/internal/library"
 	"github.com/romanvolkov/flows/internal/workflow"
 )
 
@@ -60,6 +61,7 @@ type BundleManifest struct {
 // ExportOptions configures .flows archive creation.
 type ExportOptions struct {
 	Catalog           *catalog.Registry
+	WorkflowDirs      map[string]string
 	ToolDirs          map[string]string // packageID -> local source dir
 	CandidatePackages []string          // extra directories for dynamic discovery
 	SDKDir            string            // local sdk/go dir to bundle for offline builds
@@ -89,21 +91,33 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 		return nil, pDiags[0]
 	}
 
-	loader := func(ref string) (*workflow.Definition, error) {
-		p := filepath.Join(absEntry, ref, "workflow.yaml")
+	children := map[string]*workflow.Definition{}
+	loader := func(parent *workflow.Definition, ref string) (*workflow.Definition, error) {
+		if !filepath.IsLocal(ref) {
+			return nil, fmt.Errorf("invalid workflow reference %q", ref)
+		}
+		p := filepath.Join(filepath.Dir(parent.File), ref)
+		if dir, ok := opts.WorkflowDirs[ref]; ok {
+			p = filepath.Join(dir, "workflow.yaml")
+		} else if filepath.Ext(p) == "" {
+			p = filepath.Join(p, "workflow.yaml")
+		}
 		sub, d := workflow.ParseFile(p)
 		if len(d) > 0 {
 			return nil, d[0]
 		}
+		if _, ok := opts.WorkflowDirs[ref]; ok {
+			children[ref] = sub
+		}
 		return sub, nil
 	}
-	cw, cDiags := workflow.Compile(def, opts.Catalog, loader)
+	cw, cDiags := workflow.CompileWithLoader(def, opts.Catalog, loader)
 	if len(cDiags) > 0 {
 		return nil, cDiags[0]
 	}
 
 	// Snapshot validates that all templates and transitive local $ref schemas exist.
-	snap, err := workflow.CreateSnapshot(absEntry, cw, opts.Catalog, loader)
+	snap, err := workflow.CreateSnapshotWithLoader(absEntry, cw, opts.Catalog, loader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMissingDependency, err)
 	}
@@ -174,11 +188,14 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 						}
 					}
 				} else {
-					toolsNeeded[nsPrefix] = true
+					_, pkg, err := opts.Catalog.Describe(ns.Uses)
+					if err == nil {
+						toolsNeeded[pkg.PackageID] = true
+					}
 				}
 			}
 			if ns.Workflow != "" {
-				if sub, err := loader(ns.Workflow); err == nil {
+				if sub, err := loader(d, ns.Workflow); err == nil {
 					collectPrereqs(sub)
 				}
 			}
@@ -192,10 +209,26 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 	})
 	depLock["workflow:"+def.ID] = entryDigest
 
+	for id, child := range children {
+		root := "packages/workflows/" + id
+		if err := addDir(opts.WorkflowDirs[id], root, true); err != nil {
+			return nil, err
+		}
+		digest := dirDigest(fileMap, root)
+		packages = append(packages, LockedPackage{Kind: "workflow", ID: id, Version: child.Version, Digest: digest, Path: root})
+		depLock["workflow:"+id] = digest
+	}
 	for toolID := range toolsNeeded {
 		tDir, ok := opts.ToolDirs[toolID]
 		if !ok {
-			continue
+			return nil, fmt.Errorf("%w: tool %s", ErrMissingDependency, toolID)
+		}
+		pkg, err := library.ParseToolManifest(tDir, "user", "", true)
+		if err != nil {
+			return nil, err
+		}
+		if pkg.PackageID != toolID {
+			return nil, fmt.Errorf("tool ID changed: %s", toolID)
 		}
 		tZipRoot := filepath.ToSlash(filepath.Join("packages", "tools", toolID))
 		if err := addDir(tDir, tZipRoot, true); err != nil {
@@ -203,7 +236,7 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 		}
 		d := dirDigest(fileMap, tZipRoot)
 		packages = append(packages, LockedPackage{
-			Kind: "tool", ID: toolID, Version: "1.0.0", Digest: d, Path: tZipRoot,
+			Kind: "tool", ID: toolID, Version: pkg.Version, Digest: d, Path: tZipRoot,
 		})
 		depLock["tool:"+toolID] = d
 	}

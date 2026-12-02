@@ -21,6 +21,7 @@
         ['⌘ A', 'Select all nodes'],
         ['⌘ X', 'Remove finished graphs'],
         ['⌘ ⌫', 'Remove selected nodes'],
+        ['⇧ R', 'Auto rename selected sessions'],
         ['R', 'Reset selected node positions'],
         ['Esc', 'Clear selection'],
         ['Double-click', 'Open node terminal'],

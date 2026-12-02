@@ -47,7 +47,7 @@
  $effect(()=>{const id=selected;let gone=false;totals=undefined;fetchTotals('',id).then(t=>{if(!gone)totals=t},e=>{if(!gone)error=String(e)});return()=>{gone=true}})
 </script>
 <aside>{#if node}
- <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2>{#if node.kind==='session'&&sessions.some(s=>s.attempt)}<button class="rename" aria-label="Auto rename with harness" title="Auto rename with harness" disabled={busy||renameState.busy} onclick={autoRename}><span aria-hidden="true">✦</span> {renameState.busy?'Naming…':'Auto rename'}</button>{/if}</header>
+ <header><span class="dot" style:background="var(--state-{node.state})"></span><h2>{node.title||node.id}</h2>{#if node.kind==='session'&&sessions.some(s=>s.attempt)}<button class="rename" aria-label="Auto rename with harness" title="Auto rename with harness (Shift+R)" aria-keyshortcuts="Shift+R" disabled={busy||renameState.busy} onclick={autoRename}><span aria-hidden="true">✦</span> {renameState.busy?'Naming…':'Auto rename'}</button>{/if}</header>
  <p class="state mono">{node.state}{node.label?` · ${node.label}`:''}</p>
  <dl><dt class="label">kind</dt><dd class="mono">{node.kind}</dd>{#if node.flow}<dt class="label">workflow</dt><dd class="mono" use:copy>{node.flow}</dd>{/if}<dt class="label">id</dt><dd class="mono" use:copy>{node.id}</dd></dl>
  {#if node.detail}<pre class="block">{node.detail}</pre>{/if}

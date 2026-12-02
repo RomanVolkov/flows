@@ -7,6 +7,11 @@
  let value=$state<any>(), available=$state<{id:string;version:string}[]>([])
  let appVersion=$state('')
  let entries=$state<LibraryEntry[]>([])
+ let exportID=$state(''), exportedPath=$state('')
+ async function exportWorkflow(){
+  busy=true;error='';exportedPath=''
+  try{exportedPath=await request<string>('exportArchive',exportID)}catch(e){error=String(e)}finally{busy=false}
+ }
  const packageIssues=$derived(entries.filter(entry=>entry.status==='invalid'||entry.status==='preparing'))
  let libraryRefresh=0
  let error=$state(''), busy=$state(false)
@@ -76,6 +81,10 @@
    <section><h3>Workflows and tools</h3><p class="hint">Changes in these folders are picked up without restarting Flows.</p>
    <div class="library-row"><span>Workflows <span class="count mono">{count('workflow')}</span></span><button class="folder" onclick={()=>openFolder('workflows')}>Open folder</button></div>
    <div class="library-row"><span>Tools <span class="count mono">{count('tool')}</span></span><button class="folder" onclick={()=>openFolder('tools')}>Open folder</button></div>
+   <label for="export-workflow">Workflow to export</label>
+   <div class="library-row"><select id="export-workflow" bind:value={exportID} onchange={()=>exportedPath=''}><option value="">Select a workflow</option>{#each entries.filter(e=>e.kind==='workflow'&&e.status==='ready') as item}<option value={item.id}>{item.id} · {item.version}</option>{/each}</select>
+   <button class="folder" disabled={busy||!exportID} onclick={exportWorkflow}>Export .flows…</button></div>
+   {#if exportedPath}<p role="status" class="hint">Saved to {exportedPath}</p>{/if}
    {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{/if}</li>{/each}</ul>{/if}</section>
   {/if}
  {:else if section==='environment'}

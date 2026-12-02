@@ -175,7 +175,8 @@ test('auto renames every harness in a multi-node selection', async ({ page, laun
   const selection = page.getByRole('complementary')
   await expect(selection.getByRole('heading', { name: '2 nodes' })).toBeVisible()
   const rename = selection.getByRole('button', { name: 'Auto rename 2' })
-  await rename.click()
+  await expect(rename).toBeEnabled()
+  await page.keyboard.press('Shift+R')
   await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.filter(c => c.action === 'autoRenameNode'))).toEqual([
     { action: 'autoRenameNode', args: ['node-1'] },
     { action: 'autoRenameNode', args: ['node-2'] },
@@ -250,7 +251,7 @@ for (const kind of ['Workflow', 'Tool']) {
     await page.getByRole('button', { name: /New session/ }).click()
     const dialog = page.getByRole('dialog', { name: 'New session' })
     await dialog.getByLabel('Scenario').selectOption('authoring')
-    await dialog.getByRole('button', { name: kind, exact: true }).click()
+    await dialog.getByRole('button', { name: new RegExp('^' + kind + '$', 'i') }).click()
     const start = dialog.getByRole('button', { name: 'Create', exact: true })
     await expect(start).toBeDisabled()
     await dialog.getByLabel('What’s the main idea?').fill('Review open merge requests')
@@ -267,6 +268,33 @@ for (const kind of ['Workflow', 'Tool']) {
     expect(prompt).toContain('Wait for explicit approval before writing implementation files')
     expect(prompt).toContain('The user selected: ' + kind.toLowerCase())
     expect(prompt).toContain('Their main idea: Review open merge requests')
+  })
+}
+
+for (const kind of ['workflow', 'tool']) {
+  test(`starts an improvement interview for an existing ${kind}`, async ({ page, launch }) => {
+    await launch()
+    const base = { kind, id: 'review', version: '2.1.0', path: '/library/review' }
+    await page.evaluate(entry => {
+      const app = window.go.main.App
+      const request = app.Request
+      app.Request = (action, payload) => action === 'library'
+        ? Promise.resolve(JSON.stringify({ entries: [entry] }))
+        : request(action, payload)
+    }, base)
+    await page.getByRole('button', { name: /New session/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'New session' })
+    await dialog.getByLabel('Scenario').selectOption('authoring')
+    await dialog.getByRole('button', { name: new RegExp('^' + kind + '$', 'i') }).click()
+    await dialog.getByLabel(`Existing ${kind} to improve`, { exact: false }).selectOption(base.path)
+    await dialog.getByLabel('What would you like to improve?').fill('Include a review summary')
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    const body = await page.evaluate(() => window.mockDesktop.calls.find(c => c.action === 'newSession')?.args[0])
+    const { prompt } = JSON.parse(String(body))
+    expect(prompt).toContain(JSON.stringify(base))
+    expect(prompt).toContain('Include a review summary')
+    expect(prompt).toContain('increment the manifest version')
   })
 }
 
@@ -315,6 +343,39 @@ test('refreshes the launcher when a selected workflow becomes stale', async ({ p
   await expect(dialog.getByRole('alert')).toHaveText(/Workflow changed/)
   await expect(workflow.getByRole('option')).toHaveText(['No ready workflows'])
   await expect(dialog.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+})
+
+test('exports a workflow and previews its tools before importing the archive', async ({ page, launch }) => {
+  await launch()
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const request = app.Request
+    const path = '/shared/review.flows'
+    const workflow = { kind: 'workflow', id: 'review', version: '1.0', path: '/workflows/review', status: 'ready' }
+    app.Request = async (action, payload) => {
+      if (action === 'library') return JSON.stringify({ entries: [workflow] })
+      if (action === 'exportArchive' && payload === workflow.id || action === 'chooseArchive') return JSON.stringify(path)
+      if (action === 'previewArchive' && payload === path) return JSON.stringify({
+        manifest: { entry_id: workflow.id, packages: [workflow, { kind: 'tool', id: 'reviewer', version: '2.0' }] },
+        engine_compatible: true, status: 'new',
+      })
+      if (action === 'importArchive' && payload === path) return JSON.stringify(workflow.id)
+      return request(action, payload)
+    }
+  })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByLabel('Workflow to export').selectOption('review')
+  await page.getByRole('button', { name: 'Export .flows…' }).click()
+  await expect(page.getByRole('status')).toContainText('/shared/review.flows')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: /New session/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await dialog.getByLabel('Scenario').selectOption('package')
+  await dialog.getByRole('button', { name: 'Choose .flows file…' }).click()
+  await dialog.getByRole('button', { name: 'Validate' }).click()
+  await expect(dialog.getByText('tool · reviewer · 2.0')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
 })
 
 test('shows invalid packages in Settings and clears resolved diagnostics', async ({ page, launch }) => {

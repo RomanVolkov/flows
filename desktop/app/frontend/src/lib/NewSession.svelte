@@ -1,14 +1,39 @@
 <script lang="ts">
  import {onMount} from 'svelte'
- import {request, type WorkflowSummary, type RunWorkflowRequest, type RunWorkflowResponse} from './workspace'
+ import {request, type LibraryEntry, type LibrarySnapshot, type WorkflowSummary, type RunWorkflowRequest, type RunWorkflowResponse} from './workspace'
  import WorkflowInputs from './WorkflowInputs.svelte'
  import {coerceWorkflowInputs} from './workflow'
  import authoringPrompt from './prompts/create-flow.md?raw'
  let {started,close}:{started:(id:string)=>void;close:()=>void}=$props()
  let scenario=$state('session'), agent=$state('claude'), repo=$state(''), message=$state('')
  let authoringType=$state<'workflow'|'tool'>('workflow'), idea=$state('')
+ let packages=$state<LibraryEntry[]>([]), basePath=$state(''), libraryError=$state('')
+ const candidates=$derived(packages.filter(entry=>entry.kind===authoringType).sort((a,b)=>a.id.localeCompare(b.id)))
+ const basePackage=$derived(candidates.find(entry=>entry.path===basePath))
+ $effect(()=>{
+  if(scenario!=='authoring')return
+  let active=true
+  libraryError=''
+  request<LibrarySnapshot>('library').then(snapshot=>{
+   if(active)packages=snapshot.entries??[]
+  }).catch(e=>{if(active)libraryError=String(e)})
+  return ()=>{active=false}
+ })
+ function chooseKind(kind:'workflow'|'tool'){
+  if(kind!==authoringType)basePath=''
+  authoringType=kind
+ }
  let error=$state(''), busy=$state(false), ready=$state(false), history=$state<string[]>([])
  let workflows=$state<WorkflowSummary[]>([])
+ type ArchivePreview={manifest:{entry_id:string;packages:{kind:string;id:string;version:string}[]};status:string;engine_compatible:boolean}
+ let archive=$state<ArchivePreview>()
+ const archivePath=$derived(repo.trim().toLowerCase().endsWith('.flows'))
+ async function browseArchive(){
+  try{
+   const path=await request<string>('chooseArchive')
+   if(path){repo=path;review=undefined;archive=undefined;error=''}
+  }catch(e){error=String(e)}
+ }
  let workflowID=$state('')
  let workflowInputs=$state<Record<string,unknown>>({})
  let workflowErrors=$state<Record<string,string>>({})
@@ -40,7 +65,7 @@
 
  const id=crypto.randomUUID()
  function changeScenario(next:string){
-  scenario=next;review=undefined;error=''
+  scenario=next;review=undefined;archive=undefined;error=''
   if(next==='workflow')void loadWorkflows()
   else stopWorkflowRefresh()
  }
@@ -107,10 +132,20 @@
      started(result.node_id)
     }catch(e){void loadWorkflows();throw e}
    }else if(scenario==='session'||scenario==='authoring'){
-    const prompt=scenario==='authoring'?`${authoringPrompt}\n\nThe user selected: ${authoringType}.\nTheir main idea: ${idea.trim()}`:message
+    if(scenario==='authoring'&&basePath&&!basePackage)throw new Error('Choose an available package or select Create new.')
+    const improvement=basePackage ? [
+     'Improve the following existing package: '+JSON.stringify({kind:basePackage.kind,id:basePackage.id,version:basePackage.version,path:basePackage.path}),
+     'Read its manifest and implementation first. Use its current behavior as the baseline and focus the interview and design review on the requested changes.',
+     'After approval, create a working copy in a separate directory, keep the package ID, and increment the manifest version from the selected version according to the agreed changes. Preserve the installed source. Validate the new copy and report its path and old and new versions.',
+    ].join('\n') : ''
+    const prompt=scenario==='authoring'?`${authoringPrompt}\n\nThe user selected: ${authoringType}.\nTheir main idea: ${idea.trim()}${improvement?'\n\n'+improvement:''}`:message
     const result=await request<{node_id:string}>('newSession',JSON.stringify({request_id:id,harness:agent,work_dir:repo.trim(),prompt}))
     rememberRepo()
     started(result.node_id)
+   }else if(archivePath){
+    if(!archive){archive=await request<ArchivePreview>('previewArchive',repo.trim());return}
+    if(archive.status==='conflict'||!archive.engine_compatible)return
+    await request('importArchive',repo.trim())
    }else{
     const body=JSON.stringify({directory:repo.trim()})
     if(!review||!(review.importable??review.valid)){
@@ -129,12 +164,18 @@
  <form class="dialog" onsubmit={(e)=>{e.preventDefault();create()}}>
   <h2>New</h2>
   <label for="scenario">Scenario</label>
-  <select id="scenario" use:focusScenario value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create a workflow or tool</option><option value="package">Import a workflow or external tool</option></select>
+  <select id="scenario" disabled={busy} use:focusScenario value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create or improve a tool or workflow</option><option value="package">Import a workflow or external tool</option></select>
   {#if scenario==='authoring'}
-   <fieldset class="choice-set"><legend>What are you creating?</legend>
-    <div class="kind-choice" role="group" aria-label="What are you creating?"><button type="button" class:selected={authoringType==='workflow'} aria-pressed={authoringType==='workflow'} onclick={()=>authoringType='workflow'}>Workflow</button><button type="button" class:selected={authoringType==='tool'} aria-pressed={authoringType==='tool'} onclick={()=>authoringType='tool'}>Tool</button></div>
+   <fieldset class="choice-set"><legend>Package type</legend>
+    <div class="kind-choice" role="group" aria-label="Package type"><button type="button" class:selected={authoringType==='workflow'} aria-pressed={authoringType==='workflow'} onclick={()=>chooseKind('workflow')}>Workflow</button><button type="button" class:selected={authoringType==='tool'} aria-pressed={authoringType==='tool'} onclick={()=>chooseKind('tool')}>Tool</button></div>
    </fieldset>
-   <label for="idea">What’s the main idea?</label>
+   <label for="base-package">Existing {authoringType} to improve (optional)</label>
+   <select id="base-package" bind:value={basePath}>
+    <option value="">Create new</option>
+    {#each candidates as entry (entry.path)}<option value={entry.path}>{entry.id} · {entry.version}</option>{/each}
+   </select>
+   {#if libraryError}<p class="error" role="status">Couldn’t load the library. {libraryError}</p>{/if}
+   <label for="idea">{basePackage?'What would you like to improve?':'What’s the main idea?'}</label>
    <textarea id="idea" rows="3" bind:value={idea} placeholder="Describe what you want it to do, in your own words"></textarea>
    <p class="hint">Answer one question at a time, then review {authoringType==='workflow'?'the tool and agent nodes':'the operation contract'} before implementation.</p>
   {/if}
@@ -178,8 +219,11 @@
     <input id="repo" bind:value={repo} placeholder="Optional working folder"/>
    {/if}
   {:else}
-   <label for="repo">Package directory</label>
-   <input id="repo" bind:this={folder} bind:value={repo} list="repos" placeholder="Directory containing workflow.yaml or tool.yaml" oninput={()=>review=undefined}/>
+   <label for="repo">Package directory or .flows archive</label>
+   <input id="repo" bind:this={folder} bind:value={repo} list="repos" disabled={busy} placeholder="Path to a package directory or .flows file" oninput={()=>{review=undefined;archive=undefined;error=''}}/>
+   <button type="button" disabled={busy} onclick={browseArchive}>Choose .flows file…</button>
+   {#if archive}<p class="hint">{archive.manifest.entry_id} · {archive.status==='conflict'?'Conflicts with an installed package':!archive.engine_compatible?'Incompatible archive':archive.status}</p>
+   <ul>{#each archive.manifest.packages as pkg}<li>{pkg.kind} · {pkg.id} · {pkg.version}</li>{/each}</ul>{/if}
    <datalist id="repos">{#each history as path}<option value={path}></option>{/each}</datalist>
    {#if review}<p class:valid={review.valid} class:invalid={!review.valid} class="hint">{review.valid?'Valid':review.importable?'Dependencies pending':'Needs fixes'} · {review.kind} · {review.id}{#if review.version} · {review.version} · {review.status}{/if}</p>
    {#if review.diagnostics?.length}<ul class="diagnostics">{#each review.diagnostics as diagnostic}<li><code>{diagnostic.file}:{diagnostic.line}:{diagnostic.column}</code> {diagnostic.message}</li>{/each}</ul>{/if}{/if}
@@ -187,7 +231,7 @@
   {#if busy&&(scenario==='session'||scenario==='authoring')&&isGitRemote(repo.trim())}<p role="status" class="hint">Cloning repository…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="buttons"><small>⌘↩ submits · esc cancels</small><button type="button" onclick={close}>Cancel</button>
-   <button class="primary" disabled={busy||!ready||(scenario==='workflow'&&!selectedWorkflow)||((scenario==='session'||scenario==='authoring')&&(!harnesses.length||!harnesses.some(x=>x.id===agent)))||(scenario==='authoring'&&!idea.trim())||(scenario==='package'&&!repo.trim())}>{busy?'Working…':scenario==='package'?(review?.importable??review?.valid)?'Import':'Validate':'Create'}</button></div>
+   <button class="primary" disabled={busy||!ready||(scenario==='workflow'&&!selectedWorkflow)||((scenario==='session'||scenario==='authoring')&&(!harnesses.length||!harnesses.some(x=>x.id===agent)))||(scenario==='authoring'&&!idea.trim())||(scenario==='package'&&(!repo.trim()||archive?.status==='conflict'||archive?.engine_compatible===false))}>{busy?'Working…':scenario==='package'?(archive||review?.importable||review?.valid)?'Import':'Validate':'Create'}</button></div>
  </form>
 </div>
 <style>

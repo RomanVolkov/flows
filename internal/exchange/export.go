@@ -40,6 +40,15 @@ func Export(entryDir, outPath string, opts ExportOptions) (BundleManifest, error
 		_ = tmp.Close()
 		return BundleManifest{}, err
 	}
+	size := len(manifestBytes)
+	for _, file := range resolved.files {
+		size += len(file.data)
+	}
+	if len(resolved.files)+1 > MaxBundleEntries || size > MaxBundleUncompressedBytes {
+		_ = zw.Close()
+		_ = tmp.Close()
+		return BundleManifest{}, ErrBundleLimit
+	}
 	if err := writeZipEntry(zw, "bundle.json", manifestBytes, 0644); err != nil {
 		_ = zw.Close()
 		_ = tmp.Close()

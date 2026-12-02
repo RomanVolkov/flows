@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/romanvolkov/flows/internal/library"
@@ -37,6 +38,7 @@ type BundlePreview struct {
 	BuildRequired    bool                 `json:"build_required"`
 	EngineCompatible bool                 `json:"engine_compatible"`
 	CredentialGaps   []string             `json:"credential_gaps,omitempty"`
+	executables      map[string]bool
 	payloads         map[string][]byte
 }
 
@@ -48,11 +50,12 @@ func PreviewBundle(home paths.Home, sourcePath string) (BundlePreview, error) {
 		return BundlePreview{}, err
 	}
 
+	executables := map[string]bool{}
 	var payloads map[string][]byte
 	if info.IsDir() {
-		payloads, err = readUnpackedBundle(sourcePath)
+		payloads, err = readUnpackedBundle(sourcePath, executables)
 	} else {
-		payloads, err = readZipBundle(sourcePath)
+		payloads, err = readZipBundle(sourcePath, executables)
 	}
 	if err != nil {
 		return BundlePreview{}, err
@@ -83,23 +86,73 @@ func PreviewBundle(home paths.Home, sourcePath string) (BundlePreview, error) {
 	}
 
 	status := library.StatusNew
-	targetDir := filepath.Join(home.Workflows(), manifest.EntryID)
-	if manifest.EntryKind == "tool" {
-		targetDir = filepath.Join(home.Tools(), manifest.EntryID)
+	if len(manifest.PayloadChecksums) != len(payloads)-1 {
+		return BundlePreview{}, fmt.Errorf("%w: incomplete payload index", ErrMalformedBundle)
 	}
-	if prev, err := library.Preview(home, targetDir); err == nil {
-		var entryDigest string
-		for _, p := range manifest.Packages {
-			if p.ID == manifest.EntryID {
-				entryDigest = p.Digest
-				break
+	files := make(map[string]archiveEntry, len(payloads))
+	for path, data := range payloads {
+		if path != "bundle.json" {
+			if _, ok := manifest.PayloadChecksums[path]; !ok {
+				return BundlePreview{}, ErrDigestMismatch
+			}
+			files[path] = archiveEntry{data: data}
+		}
+	}
+	foundEntry := false
+	seen := map[string]bool{}
+	for _, pkg := range manifest.Packages {
+		if !filepath.IsLocal(pkg.ID) || filepath.Base(pkg.ID) != pkg.ID || pkg.ID == "." {
+			return BundlePreview{}, ErrUnsafeBundlePath
+		}
+		if pkg.Kind != "workflow" && pkg.Kind != "tool" && pkg.Kind != "candidate" {
+			return BundlePreview{}, ErrMalformedBundle
+		}
+		if pkg.Path != "packages/"+pkg.Kind+"s/"+pkg.ID || seen[pkg.Path] {
+			return BundlePreview{}, ErrMalformedBundle
+		}
+		seen[pkg.Path] = true
+		if pkg.Digest != dirDigest(files, pkg.Path) {
+			return BundlePreview{}, ErrDigestMismatch
+		}
+		if pkg.Kind == "candidate" {
+			continue
+		}
+		if _, ok := payloads[pkg.Path+"/"+pkg.Kind+".yaml"]; !ok {
+			return BundlePreview{}, ErrMalformedBundle
+		}
+		root := home.Workflows()
+		if pkg.Kind == "tool" {
+			root = home.Tools()
+		}
+		entry := pkg.ID == manifest.EntryID && pkg.Kind == manifest.EntryKind
+		foundEntry = foundEntry || entry
+		target := filepath.Join(root, pkg.ID)
+		if _, err := os.Stat(target); os.IsNotExist(err) {
+			continue
+		}
+		previous, err := library.Preview(home, target)
+		var names []string
+		prefix := pkg.Path + "/"
+		for name := range files {
+			if strings.HasPrefix(name, prefix) {
+				names = append(names, strings.TrimPrefix(name, prefix))
 			}
 		}
-		if entryDigest != "" && prev.Digest == entryDigest {
-			status = library.StatusIdentical
-		} else {
-			status = library.StatusConflict
+		slices.Sort(names)
+		h := sha256.New()
+		for _, name := range names {
+			h.Write([]byte(name + "\x00"))
+			h.Write(payloads[prefix+name])
+			h.Write([]byte{0})
 		}
+		if err != nil || previous.Digest != hex.EncodeToString(h.Sum(nil)) {
+			status = library.StatusConflict
+		} else if entry && status != library.StatusConflict {
+			status = library.StatusIdentical
+		}
+	}
+	if !foundEntry {
+		return BundlePreview{}, ErrMalformedBundle
 	}
 
 	buildRequired := false
@@ -117,11 +170,11 @@ func PreviewBundle(home paths.Home, sourcePath string) (BundlePreview, error) {
 		BuildRequired:    buildRequired,
 		EngineCompatible: strings.Contains(manifest.EngineCompatibility, "1."),
 		CredentialGaps:   manifest.ExternalPrerequisites.ProviderAccounts,
-		payloads:         payloads,
+		payloads:         payloads, executables: executables,
 	}, nil
 }
 
-func readZipBundle(zipPath string) (map[string][]byte, error) {
+func readZipBundle(zipPath string, executables map[string]bool) (map[string][]byte, error) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMalformedBundle, err)
@@ -159,12 +212,16 @@ func readZipBundle(zipPath string) (map[string][]byte, error) {
 		if totalBytes > MaxBundleUncompressedBytes {
 			return nil, fmt.Errorf("%w: uncompressed size exceeds limit", ErrBundleLimit)
 		}
+		if _, exists := out[clean]; exists {
+			return nil, ErrMalformedBundle
+		}
+		executables[clean] = f.Mode().Perm()&0111 != 0
 		out[clean] = data
 	}
 	return out, nil
 }
 
-func readUnpackedBundle(dir string) (map[string][]byte, error) {
+func readUnpackedBundle(dir string, executables map[string]bool) (map[string][]byte, error) {
 	out := make(map[string][]byte)
 	var totalBytes int64
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -192,6 +249,11 @@ func readUnpackedBundle(dir string) (map[string][]byte, error) {
 		if totalBytes > MaxBundleUncompressedBytes {
 			return ErrBundleLimit
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		executables[filepath.ToSlash(rel)] = info.Mode().Perm()&0111 != 0
 		out[filepath.ToSlash(rel)] = data
 		return nil
 	})
