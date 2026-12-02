@@ -346,10 +346,12 @@ func ReconcileWorkflowResultReceipt(ctx context.Context, st *store.Store, ob *Ou
 		status = store.Failed
 	}
 	payload := compactJSONPayload(rec.Payload)
-	if rec.AttemptID == "" || rec.AttemptID != expectedAttemptID {
-		if expectedAttemptID != "" {
-			if _, err := st.RejectWorkflowAttemptCompletion(ctx, expectedAttemptID, rec.EventID, status, payload, "receipt_identity_mismatch"); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrCompletionConflict) {
-				return false, err
+	rejectAndMark := func(attemptID, reason string, allowMissing bool) (bool, error) {
+		if attemptID != "" {
+			if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, attemptID, rec.EventID, status, payload, reason); rejErr != nil &&
+				(!allowMissing || !errors.Is(rejErr, sql.ErrNoRows)) &&
+				!errors.Is(rejErr, store.ErrCompletionConflict) {
+				return false, rejErr
 			}
 		}
 		if ob != nil {
@@ -359,29 +361,16 @@ func ReconcileWorkflowResultReceipt(ctx context.Context, st *store.Store, ob *Ou
 		}
 		return false, nil
 	}
+	if rec.AttemptID == "" || rec.AttemptID != expectedAttemptID {
+		return rejectAndMark(expectedAttemptID, "receipt_identity_mismatch", true)
+	}
 	if !outboxRecordDigestMatches(rec) {
-		if _, err := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "receipt_digest_mismatch"); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrCompletionConflict) {
-			return false, err
-		}
-		if ob != nil {
-			if err := ob.MarkDelivered(rec.EventID); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
+		return rejectAndMark(rec.AttemptID, "receipt_digest_mismatch", true)
 	}
 
 	step, err := st.WorkflowStepForAttempt(ctx, rec.AttemptID)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "unknown_workflow_attempt"); rejErr != nil && !errors.Is(rejErr, sql.ErrNoRows) && !errors.Is(rejErr, store.ErrCompletionConflict) {
-			return false, rejErr
-		}
-		if ob != nil {
-			if err := ob.MarkDelivered(rec.EventID); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
+		return rejectAndMark(rec.AttemptID, "unknown_workflow_attempt", true)
 	}
 	if err != nil {
 		return false, err
@@ -389,41 +378,17 @@ func ReconcileWorkflowResultReceipt(ctx context.Context, st *store.Store, ob *Ou
 
 	var snapshot workflow.LaunchSnapshot
 	if err := json.Unmarshal(step.SnapshotJSON, &snapshot); err != nil {
-		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "invalid_pinned_snapshot"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
-			return false, rejErr
-		}
-		if ob != nil {
-			if err := ob.MarkDelivered(rec.EventID); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
+		return rejectAndMark(rec.AttemptID, "invalid_pinned_snapshot", false)
 	}
 	port, found := workflow.ResolveStepPort(&snapshot, step.StepKey, step.StepID)
 	if !found {
-		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "missing_output_contract"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
-			return false, rejErr
-		}
-		if ob != nil {
-			if err := ob.MarkDelivered(rec.EventID); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
+		return rejectAndMark(rec.AttemptID, "missing_output_contract", false)
 	}
 
 	if status == store.Succeeded && workflow.IsShapedPort(port) {
 		schema, err := workflow.PortResultSchema(port)
 		if err != nil || workflow.ValidateResultPayload(schema, payload) != nil {
-			if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "invalid_payload"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
-				return false, rejErr
-			}
-			if ob != nil {
-				if err := ob.MarkDelivered(rec.EventID); err != nil {
-					return false, err
-				}
-			}
-			return false, nil
+			return rejectAndMark(rec.AttemptID, "invalid_payload", false)
 		}
 	}
 

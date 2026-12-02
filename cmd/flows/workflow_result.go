@@ -35,10 +35,6 @@ func runWorkflowResultWithIO(path string, stdin io.Reader, stdout, stderr io.Wri
 	return 0
 }
 
-func submitWorkflowResult(path string) error {
-	return submitWorkflowResultWithIO(path, os.Stdin, os.Getenv)
-}
-
 func submitWorkflowResultWithIO(path string, stdin io.Reader, getenv func(string) string) error {
 	socket := getenv(envWorkflowSocket)
 	attempt := getenv(envAttemptID)

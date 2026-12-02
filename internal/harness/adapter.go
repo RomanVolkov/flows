@@ -157,11 +157,10 @@ func mergeCallbackEnv(base []string, extra map[string]string) []string {
 	env := make([]string, 0, len(base)+len(extra))
 	for _, entry := range base {
 		name, _, ok := strings.Cut(entry, "=")
-		if ok && (callbackEnvKeys[name] || extra[name] != "") {
-			continue
-		}
-		if _, overridden := extra[name]; ok && overridden {
-			continue
+		if ok {
+			if _, overridden := extra[name]; callbackEnvKeys[name] || overridden {
+				continue
+			}
 		}
 		env = append(env, entry)
 	}

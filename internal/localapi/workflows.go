@@ -231,6 +231,10 @@ func (r *workflowRunner) verifyPinnedSnapshotArtifacts(snapshot *workflow.Launch
 		if snap == nil {
 			return
 		}
+		if snap.Compiled == nil || snap.Compiled.Definition == nil {
+			missing = append(missing, "pinned workflow definition")
+			return
+		}
 		for _, op := range sortedKeys(snap.ToolBuilds) {
 			pin := snap.ToolBuilds[op]
 			if pin.ToolID == "" || pin.CacheKey == "" || pin.BinaryDigest == "" {
