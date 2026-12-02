@@ -16,6 +16,7 @@ export interface Node {
   outputs?: Record<string, unknown>
   questionId?: string
   parent?: string
+  runId?: string
   flow?: string
   created: string
   updated: string

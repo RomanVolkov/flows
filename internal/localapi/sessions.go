@@ -219,6 +219,71 @@ func (m *SessionManager) LiveAttemptIDs() []string {
 	return ids
 }
 
+// ReconcileOrphanedWorkflowHosts stops adopted live hosts whose workflow runner
+// and result receiver were lost across daemon restart, returning the remaining
+// live standalone chat attempt IDs that should stay running across recovery.
+func (m *SessionManager) ReconcileOrphanedWorkflowHosts(ctx context.Context) ([]string, error) {
+	m.mu.Lock()
+	records := make([]host.Record, 0, len(m.adopted))
+	for _, rec := range m.adopted {
+		records = append(records, rec)
+	}
+	m.mu.Unlock()
+
+	standaloneLive := make([]string, 0, len(records))
+	for _, rec := range records {
+		if rec.AttemptID == "" {
+			continue
+		}
+		live, ok := m.Adopted(rec.SessionID)
+		if !ok || live.AttemptID != rec.AttemptID {
+			continue
+		}
+		step, err := m.store.WorkflowStepForAttempt(ctx, live.AttemptID)
+		if errors.Is(err, sql.ErrNoRows) {
+			standaloneLive = append(standaloneLive, live.AttemptID)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		// Workflow step hosts have no in-memory graph runner or result receiver
+		// after a daemon restart. Stop the orphaned host cleanly so no stranded
+		// running attempt or unreceivable submission remains.
+		node, nodeErr := m.store.Node(ctx, step.NodeID)
+		if nodeErr == nil && node.AttemptID != nil && *node.AttemptID == live.AttemptID &&
+			(node.Status == store.Running || node.Status == store.WaitingForInput || node.Status == store.Stopping) {
+			_ = m.store.SetWorkflowStepDetail(ctx, step.NodeID, "daemon restarted; workflow step has no active result receiver")
+		}
+		stopHostRecord(ctx, live)
+		live.Status = "exited"
+		m.RecordExit(live)
+	}
+	return standaloneLive, nil
+}
+
+func stopHostRecord(ctx context.Context, rec host.Record) {
+	stopped := false
+	if host.VerifyProcess(rec.Host) == nil {
+		client := host.NewProcessAPIClient(rec.SocketPath, rec.SessionID, rec.StartNonce)
+		stopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, err := client.Command(stopCtx, host.ControlRequest{Action: "stop", GraceMS: 800})
+		cancel()
+		client.Close()
+		stopped = err == nil
+	}
+	if !stopped && host.VerifyProcess(rec.Child) == nil {
+		_ = syscall.Kill(-rec.Child.PGID, syscall.SIGTERM)
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) && host.VerifyProcess(rec.Child) == nil {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if host.VerifyProcess(rec.Child) == nil {
+			_ = syscall.Kill(-rec.Child.PGID, syscall.SIGKILL)
+		}
+	}
+}
+
 // List returns summaries for all adopted sessions.
 func (m *SessionManager) List() []SessionSummary {
 	m.mu.Lock()

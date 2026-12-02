@@ -69,7 +69,7 @@ func TestHarnessResultBridgeRejectsAndAcceptsScopedResults(t *testing.T) {
 }
 
 func TestWorkflowHarnessUsesPinnedPromptAndStructuredOutput(t *testing.T) {
-	home := libraryTestHome(t)
+	home := shortSocketTestHome(t)
 	workdir := t.TempDir()
 	script := filepath.Join(workdir, "codex-fixture")
 	if err := os.WriteFile(script, []byte(`#!/bin/sh
@@ -135,6 +135,7 @@ outputs:
 	defer runs.CloseHosts()
 	runner := &workflowRunner{ctx: runnerCtx, state: st, library: worker, runs: runs, cancellations: make(map[string]context.CancelFunc)}
 	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
 	digest := worker.snapshot().Entries[0].Digest
 	start := func(id, name string) {
 		t.Helper()
@@ -1381,4 +1382,183 @@ outputs:
 	if pendingD, err := obD.Pending(); err != nil || len(pendingD) != 1 {
 		t.Fatalf("expected outbox receipt to remain pending after commit failure, got %+v (%v)", pendingD, err)
 	}
+}
+
+func TestWorkflowHarnessRealCodexThreeItemFanOut(t *testing.T) {
+	rawProviders := strings.TrimSpace(os.Getenv("FLOWS_REAL_HARNESS_TESTS"))
+	if rawProviders == "" || (!strings.Contains(rawProviders, "codex") && rawProviders != "1" && !strings.EqualFold(rawProviders, "all")) {
+		t.Skip("set FLOWS_REAL_HARNESS_TESTS=codex to run real Codex three-item fan-out")
+	}
+
+	adapter, err := harness.ForKind(harness.KindCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := adapter.Probe(t.Context(), "")
+	if err != nil {
+		t.Skipf("codex unavailable: %v", err)
+	}
+	t.Logf("provider=codex version=%q fanout=3", caps.Version)
+
+	home := shortSocketTestHome(t)
+	cliBin := buildFlowsCLI(t)
+	hostBin := buildFlowsHost(t)
+	if _, err := config.SaveSettings(home.Settings(), 0, config.DefaultSettings()); err != nil {
+		t.Fatal(err)
+	}
+
+	workdir := t.TempDir()
+	validatorDir := filepath.Join(workdir, "validators")
+	if err := os.MkdirAll(validatorDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parentLog := filepath.Join(workdir, "parent-advanced.log")
+
+	childDir := filepath.Join(home.Workflows(), "real-classify-item")
+	writePackageFile(t, childDir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: real-classify-item
+version: 1.0.0
+inputs:
+  marker: {type: string, required: true}
+nodes:
+  classify:
+    uses: core.harness
+    with:
+      harness: codex
+      prompt: "Immediately run the bridge result command using your shell tool to submit the exact JSON object {\"findings\":[\"f-${{ inputs.marker }}\"],\"labels\":[\"l-${{ inputs.marker }}\"],\"refs\":[\"r-${{ inputs.marker }}\"]}. Do not ask questions or modify files."
+    outputs:
+      findings: {type: array, required: true, items: {type: string}}
+      labels: {type: array, required: true, items: {type: string}}
+      refs: {type: array, required: true, items: {type: string}}
+  validate:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args:
+        - '-c'
+        - 'printf "marker=%%s findings=%%s labels=%%s refs=%%s\n" "$1" "$2" "$3" "$4" > %s/"$1".txt'
+        - '--'
+        - '${{ inputs.marker }}'
+        - '${{ nodes.classify.outputs.findings }}'
+        - '${{ nodes.classify.outputs.labels }}'
+        - '${{ nodes.classify.outputs.refs }}'
+outputs:
+  marker: ${{ inputs.marker }}
+  findings: ${{ nodes.classify.outputs.findings }}
+`, validatorDir))
+
+	parentDir := filepath.Join(home.Workflows(), "real-fanout-parent")
+	writePackageFile(t, parentDir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: real-fanout-parent
+version: 1.0.0
+inputs:
+  items: {type: array, required: true}
+nodes:
+  branches:
+    for_each:
+      items: ${{ inputs.items }}
+      key: ${{ item }}
+    workflow: real-classify-item
+    with:
+      marker: ${{ item }}
+  finalize:
+    uses: core.command
+    needs: [branches]
+    with:
+      command: /bin/sh
+      args: ['-c', 'echo "advanced" >> %s']
+outputs:
+  results: ${{ nodes.branches.outputs }}
+`, parentLog))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
+	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	worker := newLibraryReconciler(home)
+	worker.reconcile(ctx)
+	sessions := NewSessionManager(st, home.State)
+	runs := NewRunManagerWithHostBinary(home, st, sessions, hostBin)
+	defer runs.CloseHosts()
+	runner := &workflowRunner{
+		ctx:           runnerCtx,
+		state:         st,
+		library:       worker,
+		runs:          runs,
+		cancellations: make(map[string]context.CancelFunc),
+		cliBinary:     cliBin,
+	}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
+
+	var digest string
+	for _, entry := range worker.snapshot().Entries {
+		if entry.ID == "real-fanout-parent" && entry.Status == "ready" {
+			digest = entry.Digest
+		}
+	}
+	req := workflowLaunchRequest{
+		RequestID:      "real-codex-fanout-3",
+		WorkflowID:     "real-fanout-parent",
+		ExpectedDigest: digest,
+		WorkDir:        workdir,
+		Inputs:         map[string]any{"items": []any{"alpha", "beta", "gamma"}},
+	}
+	spec, snap, err := runner.prepareLaunch(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := st.CreateWorkflowRun(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.start(run, spec, snap, req)
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var finalRun store.WorkflowRun
+	for {
+		finalRun, err = st.WorkflowRunByRequest(ctx, req.RequestID)
+		if err == nil && (finalRun.Status == store.Succeeded || finalRun.Status == store.Failed) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for real Codex 3-item fan-out (status=%s)", finalRun.Status)
+		case <-ticker.C:
+		}
+	}
+	if finalRun.Status != store.Succeeded {
+		var runErr string
+		_ = st.DB().QueryRowContext(ctx, `SELECT error FROM workflow_runs WHERE run_id=?`, finalRun.RunID).Scan(&runErr)
+		t.Fatalf("real Codex 3-item fan-out status = %s (error=%q)", finalRun.Status, runErr)
+	}
+	for _, marker := range []string{"alpha", "beta", "gamma"} {
+		data, err := os.ReadFile(filepath.Join(validatorDir, marker+".txt"))
+		if err != nil {
+			t.Fatalf("validator for %s missing: %v", marker, err)
+		}
+		got := strings.TrimSpace(string(data))
+		want := fmt.Sprintf("marker=%s findings=[f-%s] labels=[l-%s] refs=[r-%s]", marker, marker, marker, marker)
+		if got != want {
+			t.Fatalf("validator %s got %q, want %q", marker, got, want)
+		}
+		t.Logf("branch=%s validator=%q", marker, got)
+	}
+	parentData, err := os.ReadFile(parentLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(parentData)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("parent advanced %d times, want 1", len(lines))
+	}
+	var committedCount int
+	_ = st.DB().QueryRowContext(ctx, `SELECT count(*) FROM completion_dispositions WHERE event_id='workflow-result' AND disposition='accepted'`).Scan(&committedCount)
+	t.Logf("real codex 3-item fan-out: commits=%d parent_dispatches=%d", committedCount, len(lines))
 }

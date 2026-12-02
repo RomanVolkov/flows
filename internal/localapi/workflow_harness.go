@@ -1,16 +1,17 @@
 package localapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ type harnessResultReceipt struct {
 }
 
 func isShapedHarnessPort(port workflow.PortSpec) bool {
-	return !port.CompletionOnly && (len(port.Fields) > 0 || len(port.ResolvedSchema) > 0)
+	return workflow.IsShapedPort(port)
 }
 
 func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Request) {
@@ -53,6 +54,7 @@ func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Re
 		AttemptID string          `json:"attempt_id"`
 		Token     string          `json:"token"`
 		Output    json.RawMessage `json:"output"`
+		Probe     bool            `json:"probe,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, MaxBodyBytes)).Decode(&result); err != nil {
 		writeError(w, 400, "invalid_result", "expected an attempt ID and JSON result")
@@ -63,6 +65,10 @@ func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Re
 	scope := r.results[result.AttemptID]
 	if scope == nil || subtle.ConstantTimeCompare([]byte(scope.token), []byte(result.Token)) != 1 {
 		writeError(w, 403, "invalid_attempt", "result is outside the active attempt")
+		return
+	}
+	if result.Probe {
+		writeJSON(w, 200, map[string]string{"status": "ready"})
 		return
 	}
 	var output map[string]any
@@ -102,24 +108,51 @@ func (r *workflowRunner) submitHarnessResult(w http.ResponseWriter, req *http.Re
 }
 
 func harnessResultSchema(port workflow.PortSpec) (json.RawMessage, error) {
-	if len(port.ResolvedSchema) > 0 {
-		return port.ResolvedSchema, nil
-	}
-	if len(port.Fields) == 0 {
-		return nil, nil
-	}
-	var required []string
-	for key, field := range port.Fields {
-		if field.Required {
-			required = append(required, key)
-		}
-	}
-	slices.Sort(required)
-	return json.Marshal(map[string]any{"type": "object", "properties": port.Fields, "required": required})
+	return workflow.PortResultSchema(port)
 }
+
+func checkCallbackReadiness(ctx context.Context, socket, attemptID, token string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	body, err := json.Marshal(map[string]any{
+		"attempt_id": attemptID,
+		"token":      token,
+		"probe":      true,
+	})
+	if err != nil {
+		return err
+	}
+	dialer := net.Dialer{Timeout: time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	httpClient := &http.Client{Transport: transport}
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, "http://flows.local/v1/workflows/result", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("workflow result callback transport is not ready (%s): %w", socket, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("workflow result callback readiness check failed with HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+const pendingWorkflowResultDetail = "Awaiting required workflow result submission."
 
 func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkflowRun, step store.WorkflowStep,
 	attempt store.Attempt, snapshot *workflow.LaunchSnapshot, with map[string]any) (map[string]any, error) {
+	startupCtx, cancelStartup := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelStartup()
+
 	settings, err := config.LoadSettings(r.library.home.Settings())
 	if err != nil {
 		return nil, err
@@ -134,7 +167,7 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	}
 	configured := config.ProfileFromSettings(adapter.Kind(), settings)
 	profile := config.ResolveEffectiveProfile(adapter.Kind(), nil, nil, &configured)
-	caps, err := adapter.Probe(ctx, profile.Executable)
+	caps, err := adapter.Probe(startupCtx, profile.Executable)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +188,12 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	var scope *harnessResultScope
 	callbackEnv := map[string]string{}
 	if isShapedHarnessPort(port) {
+		if !caps.SupportsCallbackEnv {
+			return nil, fmt.Errorf("harness %s does not support workflow result callbacks", adapter.Kind())
+		}
+		if adapter.Kind() == harness.KindCodex && profile.CodexSandboxMode != "" && profile.CodexSandboxMode != "danger-full-access" {
+			return nil, fmt.Errorf("codex sandbox mode %q blocks local workflow result socket connections; use danger-full-access for shaped workflow steps", profile.CodexSandboxMode)
+		}
 		schema, err := harnessResultSchema(port)
 		if err != nil {
 			return nil, err
@@ -183,6 +222,9 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 			delete(r.results, attempt.ID)
 			r.mu.Unlock()
 		}()
+		if err := checkCallbackReadiness(startupCtx, callbackEnv["FLOWS_WORKFLOW_SOCKET"], attempt.ID, scope.token); err != nil {
+			return nil, err
+		}
 	}
 
 	dir := spec.WorkDir
@@ -203,9 +245,12 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	if err != nil {
 		return nil, err
 	}
-	h, err := r.runs.startWorkflowHost(ctx, attempt.ID, adapter.Kind(), launch)
+	h, err := r.runs.startWorkflowHost(startupCtx, attempt.ID, adapter.Kind(), launch)
 	if err != nil {
 		return nil, err
+	}
+	if scope != nil {
+		_ = r.state.SetWorkflowStepDetail(ctx, step.NodeID, pendingWorkflowResultDetail)
 	}
 	exit := make(chan host.Record, 1)
 	go func() { exit <- h.Wait() }()

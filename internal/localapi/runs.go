@@ -491,18 +491,9 @@ func (m *RunManager) completeHostExit(rec host.Record) {
 	if rec.AttemptID == "" || rec.ExitCode == nil {
 		return
 	}
-	status := store.Succeeded
-	if *rec.ExitCode != 0 {
-		status = store.Failed
-	}
-	eventID := "host-exit-" + rec.StartNonce
-	payload, _ := json.Marshal(struct {
-		ExitCode   int    `json:"exit_code"`
-		ExitSignal string `json:"signal"`
-	}{*rec.ExitCode, rec.ExitSignal})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := m.store.Complete(ctx, rec.AttemptID, eventID, status, payload); err == nil && m.sessions != nil {
+	if _, err := host.CompleteHostExit(ctx, m.store, m.home.State, rec); err == nil && m.sessions != nil {
 		m.sessions.RecordExit(rec)
 	}
 }

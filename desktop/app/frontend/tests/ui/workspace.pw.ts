@@ -567,3 +567,90 @@ test('allows import while a workflow dependency is missing', async ({ page, laun
   const body = await page.evaluate(() => window.mockDesktop.calls.find(c => c.action === 'importPackage')?.args[0])
   expect(JSON.parse(String(body))).toEqual({ directory: '/fixtures/workflow' })
 })
+
+test('displays pending required result and interrupted workflow recovery in the inspector', async ({ page, launch }) => {
+  const liveShaped = structuredClone(running)
+  liveShaped.workspace.nodes = [
+    { id: 'wf-root', name: 'classify-pipeline', kind: 'group', status: 'running', run_id: 'wf-run-1' },
+    {
+      id: 'wf-step', name: 'classify', kind: 'session', status: 'running', run_id: 'wf-run-1', parent_id: 'wf-root',
+      attempt_id: 'attempt-1', detail: 'Awaiting required workflow result submission.',
+    },
+  ]
+  liveShaped.workspace.attempts = [{ id: 'attempt-1', node_id: 'wf-step', number: 1, status: 'running', started_at: 1_000_000 }]
+  liveShaped.sessions = [{ session_id: 'session-1', attempt_id: 'attempt-1', status: 'running', command: 'codex', work_dir: '/repo', child: { pid: 42 } }]
+
+  await launch(liveShaped)
+  // Select the live shaped step (second node in order)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  const pending = page.getByRole('region', { name: 'Pending workflow result' })
+  await expect(pending).toBeVisible()
+  await expect(pending).toContainText('required workflow output')
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+
+  // Transition to interrupted workflow state after daemon restart
+  const interrupted = structuredClone(liveShaped)
+  interrupted.workspace.nodes![0].status = 'interrupted'
+  interrupted.workspace.nodes![0].detail = 'daemon restarted before the workflow finished (affected step: classify)'
+  interrupted.workspace.nodes![1].status = 'interrupted'
+  interrupted.workspace.nodes![1].detail = 'daemon restarted; workflow step has no active result receiver'
+  interrupted.workspace.attempts![0].status = 'interrupted'
+  interrupted.sessions = []
+  await page.evaluate(data => window.mockDesktop.emit('flows:snapshot', data), interrupted)
+
+  const recovery = page.getByRole('region', { name: 'Workflow recovery' })
+  await expect(recovery).toBeVisible()
+  await expect(recovery).toContainText('Affected step: classify')
+  await expect(recovery).toContainText('repeats the whole run, including successful steps with side effects')
+
+  await recovery.getByRole('button', { name: 'Retry whole workflow', exact: true }).click()
+  const retryCall = await page.evaluate(() => window.mockDesktop.calls.find(c => c.action === 'retryWorkflow')?.args[0])
+  expect(JSON.parse(String(retryCall))).toMatchObject({ prior_run_id: 'wf-run-1', request_id: expect.any(String) })
+})
+
+test('requires explicit version selection in the inspector when a pinned retry artifact is missing', async ({ page, launch }) => {
+  const interrupted = structuredClone(running)
+  interrupted.workspace.nodes = [
+    {
+      id: 'wf-root', name: 'pinned-pipeline', kind: 'group', status: 'interrupted', run_id: 'wf-run-missing',
+      detail: 'daemon restarted before the workflow finished (affected step: classify)',
+    },
+    {
+      id: 'wf-step', name: 'classify', kind: 'session', status: 'interrupted', run_id: 'wf-run-missing', parent_id: 'wf-root',
+      detail: 'daemon restarted; workflow step has no active result receiver',
+    },
+  ]
+  interrupted.workspace.attempts = []
+  interrupted.sessions = []
+
+  await launch(interrupted)
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const orig = app.Request
+    app.Request = async (action, payload) => {
+      if (action === 'retryWorkflow') {
+        window.mockDesktop.calls.push({ action, args: [payload] })
+        throw new Error('pinned_artifacts_unavailable: Cannot retry pinned workflow pinned-pipeline because required artifacts are unavailable (pinned tool build my-tool (cache-1)). Select another workflow version to launch a new run.')
+      }
+      return orig(action, payload)
+    }
+  })
+
+  await page.keyboard.press('ArrowRight')
+  const recovery = page.getByRole('region', { name: 'Workflow recovery' })
+  await expect(recovery).toBeVisible()
+  await recovery.getByRole('button', { name: 'Retry whole workflow', exact: true }).click()
+
+  await expect(recovery.getByRole('alert')).toContainText('pinned tool build my-tool (cache-1)')
+  const selectVersionBtn = recovery.getByRole('button', { name: 'Select another workflow version', exact: true })
+  await expect(selectVersionBtn).toBeVisible()
+
+  // Verify nothing was launched automatically via runWorkflow
+  const autoRuns = await page.evaluate(() => window.mockDesktop.calls.filter(c => c.action === 'runWorkflow'))
+  expect(autoRuns).toEqual([])
+
+  // Clicking explicit version selection opens the New session / workflow picker dialog
+  await selectVersionBtn.click()
+  await expect(page.getByRole('dialog', { name: 'New session' })).toBeVisible()
+})

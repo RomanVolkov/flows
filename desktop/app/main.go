@@ -145,6 +145,8 @@ func (a *App) Request(action, payload string) (string, error) {
 		method, path = http.MethodPost, "/v1/questions/"+url.PathEscape(answer.ID)+"/answer"
 	case "runWorkflow":
 		method, path = http.MethodPost, "/v1/workflows/run"
+	case "retryWorkflow":
+		method, path = http.MethodPost, "/v1/workflows/retry"
 	case "putSchedule":
 		method, path = http.MethodPost, "/v1/schedules/put"
 	case "deleteSchedule":

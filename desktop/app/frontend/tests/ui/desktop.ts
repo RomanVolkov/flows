@@ -61,6 +61,7 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
         form: { fields: [{ name: 'limit', type: 'integer', required: true }, { name: 'drafts', type: 'boolean', required: true }] } },
     ] },
     runWorkflow: { node_id: 'node-1', run_id: 'run-1', status: 'ready' },
+    retryWorkflow: { node_id: 'retry-root', run_id: 'retry-run-2', status: 'ready' },
     autoRenameNode: { id: 'node-1', name: 'Review payment retry logic' },
     newSession: { node_id: 'node-1' },
     removeNode: {},

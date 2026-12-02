@@ -1,28 +1,67 @@
 <script lang="ts">
- import type {Graph} from './graph'
- import {request, type PendingQuestion, type PendingNotification} from './workspace'
+ import type {Graph,Node} from './graph'
+ import {request, type PendingQuestion, type PendingNotification, type RunWorkflowResponse} from './workspace'
  import {copy} from './copy'
  import TotalsView from './TotalsView.svelte'
  import Preview from './Preview.svelte'
  import {Totals as fetchTotals} from './usage-api'
  import type {Totals} from './usage'
  import {autoRenameNode,renameStates} from './rename-state'
- let {graph,selected,onattach,oninspect,onremove}:{graph:Graph;selected:string;onattach:(id:string)=>void;oninspect:(attempt:string,agent:string)=>void;onremove:(id:string)=>void}=$props()
+ let {graph,selected,onattach,oninspect,onremove,onselect,onchooseworkflow}:{graph:Graph;selected:string;onattach:(id:string)=>void;oninspect:(attempt:string,agent:string)=>void;onremove:(id:string)=>void;onselect?:(id:string)=>void;onchooseworkflow?:()=>void}=$props()
  const node=$derived(graph.nodes.get(selected))
  const renameState=$derived($renameStates[selected]??{busy:false})
  const outputText=$derived(typeof node?.outputs?.summary==='string'?node.outputs.summary:undefined)
  let totals=$state<Totals>(), error=$state(''), busy=$state(false)
  let question=$state<PendingQuestion>(), answer=$state('')
+ let retryRequestID=$state(''), retryForRun=$state(''), retryMissingVersion=$state('')
  const approval=$derived(question?.options?.length===2&&question.options.includes('approve')&&question.options.includes('reject'))
  const sessions=$derived([...graph.sessions.values()].filter(s=>s.node===selected).sort((a,b)=>a.started.localeCompare(b.started)))
  const live=$derived(sessions.some(s=>s.exit==null))
  const stoppable=$derived(live||node?.state==='running'||node?.state==='blocked')
  const resumable=$derived(node?.kind==='session'&&!node.parent&&(node.state==='stopped'||node.label?.includes('interrupted')||node.label?.includes('failed')))
+ const workflowRoot=$derived.by(()=>{
+  if(!node?.runId)return undefined
+  let cur:Node|undefined=node
+  let root:Node|undefined=node.kind==='group'?node:undefined
+  const seen=new Set<string>()
+  while(cur?.parent&&!seen.has(cur.parent)){
+   seen.add(cur.parent)
+   const parent=graph.nodes.get(cur.parent)
+   if(!parent||parent.runId!==node.runId)break
+   if(parent.kind==='group')root=parent
+   cur=parent
+  }
+  return root
+ })
+ const affectedSteps=$derived.by(()=>{
+  if(!workflowRoot?.runId)return [] as Node[]
+  return [...graph.nodes.values()].filter(n=>n.runId===workflowRoot.runId&&n.id!==workflowRoot.id&&(n.status==='interrupted'||n.status==='failed'))
+ })
+ const awaitingResult=$derived(live&&node?.kind==='session'&&!!node?.parent&&!!node?.detail?.includes('Awaiting required workflow result'))
+ const workflowInterrupted=$derived(!!workflowRoot?.runId&&(workflowRoot.status==='interrupted'||node?.status==='interrupted'))
  async function stop(){
   busy=true;error=''
   try{await request('stopNode',selected)}catch(e){error=String(e)}finally{busy=false}
  }
  async function resume(){busy=true;error='';try{await request('resumeNode',selected)}catch(e){error=String(e)}finally{busy=false}}
+ async function retryWorkflow(){
+  const priorRunID=workflowRoot?.runId
+  if(!priorRunID||busy)return
+  if(retryForRun!==priorRunID||!retryRequestID){retryForRun=priorRunID;retryRequestID=crypto.randomUUID()}
+  busy=true;error='';retryMissingVersion=''
+  try{
+   const res=await request<RunWorkflowResponse>('retryWorkflow',JSON.stringify({request_id:retryRequestID,prior_run_id:priorRunID}))
+   retryRequestID='';retryForRun=''
+   if(res?.node_id)onselect?.(res.node_id)
+  }catch(e){
+   const msg=String(e)
+   if(msg.includes('pinned_artifacts_unavailable')||msg.includes('Select another workflow version')||msg.includes('required artifacts are unavailable')){
+    retryMissingVersion=msg
+   }else{
+    error=msg
+   }
+  }finally{busy=false}
+ }
  async function autoRename(){if(busy||renameState.busy)return;error='';await autoRenameNode(selected)}
  async function answerQuestion(value:string){
   if(!question||busy||!value.trim())return
@@ -33,6 +72,10 @@
    if(question?.id===id)question=undefined
   }catch(e){error=String(e)}finally{busy=false}
  }
+ $effect(()=>{
+  const runId=workflowRoot?.runId??''
+  if(runId!==retryForRun){retryRequestID='';retryForRun=runId;retryMissingVersion=''}
+ })
  $effect(()=>{
   const id=node?.questionId
   const nodeId=selected
@@ -51,6 +94,27 @@
  <p class="state mono">{node.state}{node.label?` · ${node.label}`:''}</p>
  <dl><dt class="label">kind</dt><dd class="mono">{node.kind}</dd>{#if node.flow}<dt class="label">workflow</dt><dd class="mono" use:copy>{node.flow}</dd>{/if}<dt class="label">id</dt><dd class="mono" use:copy>{node.id}</dd></dl>
  {#if node.detail}<pre class="block">{node.detail}</pre>{/if}
+ {#if awaitingResult}
+  <section class="recovery" aria-label="Pending workflow result">
+   <h3 class="label">Pending required result</h3>
+   <p>This live session has not submitted its required workflow output yet. Open the terminal to check progress or stop the step to cancel.</p>
+  </section>
+ {/if}
+ {#if workflowInterrupted && workflowRoot?.runId}
+  <section class="recovery" aria-label="Workflow recovery">
+   <h3 class="label">Workflow interrupted</h3>
+   {#if affectedSteps.length}
+    <p class="mono">Affected {affectedSteps.length===1?'step':'steps'}: {affectedSteps.map(s=>s.title||s.id).join(', ')}</p>
+   {/if}
+   <p>Retrying starts a new workflow run using the original pinned definition and inputs. This repeats the whole run, including successful steps with side effects.</p>
+   {#if retryMissingVersion}
+    <p class="error" role="alert">{retryMissingVersion}</p>
+    <div class="question-actions"><button class="primary" onclick={()=>onchooseworkflow?.()}>Select another workflow version</button></div>
+   {:else}
+    <div class="question-actions"><button class="primary" disabled={busy} onclick={retryWorkflow}>Retry whole workflow</button></div>
+   {/if}
+  </section>
+ {/if}
  {#if node.kind!=='session'&&outputText}<section aria-label="Node output"><h3 class="label">Output</h3><pre class="block output">{outputText}</pre></section>{/if}
  {#if question}
   <section class="question" aria-label="Workflow question">
@@ -84,7 +148,8 @@
  {#if error}<p class="error">{error}</p>{/if}{#if renameState.error}<p class="error" role="alert">{renameState.error}</p>{/if}
  {:else}<p class="hint label">Select a node</p>{/if}</aside>
 <style>
- .question{display:grid;gap:8px;padding:10px;margin:10px 0;border:1px solid var(--border);border-radius:var(--radius)}
+ .question,.recovery{display:grid;gap:8px;padding:10px;margin:10px 0;border:1px solid var(--border);border-radius:var(--radius)}
+ .recovery p{margin:0;color:var(--text-2);line-height:1.45}
  .output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
  .question p{white-space:pre-wrap;margin:0}.question-actions{display:flex;flex-wrap:wrap;gap:5px}.question-actions input{min-width:0;flex:1}
 

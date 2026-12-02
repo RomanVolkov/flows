@@ -128,7 +128,11 @@ func TestInspectHostRejectsIncompatibleControlProtocolWithoutSignaling(t *testin
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer h.Close()
+	defer func() {
+		_ = h.RequestStop(300 * time.Millisecond)
+		_ = h.Wait()
+		_ = h.Close()
+	}()
 	readyCtx, cancelReady := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelReady()
 	if err := h.WaitCheckoutReady(readyCtx); err != nil {

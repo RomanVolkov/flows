@@ -84,7 +84,7 @@ func (s *Store) Snapshot(ctx context.Context) (Workspace, error) {
 		node := &view.Nodes[i]
 		detail := byID[node.ID]
 		node.Detail = detail.message
-		if node.Status == Interrupted && detail.unknown {
+		if node.Status == Interrupted && detail.unknown && node.Detail == "" {
 			node.Detail = workflowUnknownOutcome
 		}
 	}

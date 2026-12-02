@@ -1,7 +1,12 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,7 +15,10 @@ import (
 	"time"
 
 	"github.com/romanvolkov/flows/internal/store"
+	"github.com/romanvolkov/flows/internal/workflow"
 )
+
+const WorkflowResultEventID = "workflow-result"
 
 // LeaseStatus describes whether a checkout workspace is safe to reuse.
 type LeaseStatus string
@@ -195,6 +203,16 @@ func ReconcileAll(ctx context.Context, st *store.Store, hostsRoot, outboxRoot st
 					return report, err
 				}
 				for _, rec := range pending {
+					if rec.EventID == WorkflowResultEventID {
+						accepted, err := ReconcileWorkflowResultReceipt(ctx, st, ob, attemptID, rec)
+						if err != nil {
+							return report, fmt.Errorf("reconcile workflow result %s/%s: %w", rec.AttemptID, rec.EventID, err)
+						}
+						if accepted {
+							report.Completed = append(report.Completed, rec.AttemptID)
+						}
+						continue
+					}
 					status := store.Status(rec.Status)
 					if status != store.Succeeded && status != store.Failed {
 						status = store.Failed
@@ -241,13 +259,11 @@ func ReconcileAll(ctx context.Context, st *store.Store, hostsRoot, outboxRoot st
 
 		case HealthExited:
 			if insp.Record.AttemptID != "" {
-				status := store.Succeeded
-				if insp.Record.ExitCode != nil && *insp.Record.ExitCode != 0 {
-					status = store.Failed
+				completed, err := CompleteHostExit(ctx, st, outboxRoot, insp.Record)
+				if err != nil {
+					return report, fmt.Errorf("reconcile exited host %s: %w", insp.Record.AttemptID, err)
 				}
-				eventID := "host-exit-" + insp.Record.StartNonce
-				payload := []byte(fmt.Sprintf(`{"exit_code":%d,"signal":%q}`, derefInt(insp.Record.ExitCode), insp.Record.ExitSignal))
-				if _, err := st.Complete(ctx, insp.Record.AttemptID, eventID, status, payload); err == nil {
+				if completed {
 					report.Completed = append(report.Completed, insp.Record.AttemptID)
 				}
 			}
@@ -289,4 +305,252 @@ func derefInt(p *int) int {
 		return -1
 	}
 	return *p
+}
+
+func outboxRecordDigest(status string, payload []byte) string {
+	hasher := sha256.New()
+	hasher.Write([]byte(status + "\x00"))
+	hasher.Write(payload)
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func compactJSONPayload(payload []byte) []byte {
+	if len(payload) == 0 {
+		return payload
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, payload); err == nil {
+		return buf.Bytes()
+	}
+	return payload
+}
+
+func outboxRecordDigestMatches(rec OutboxRecord) bool {
+	if rec.Digest == "" {
+		return true
+	}
+	if outboxRecordDigest(rec.Status, rec.Payload) == rec.Digest {
+		return true
+	}
+	compact := compactJSONPayload(rec.Payload)
+	return outboxRecordDigest(rec.Status, compact) == rec.Digest
+}
+
+// ReconcileWorkflowResultReceipt routes a durable workflow-result outbox receipt
+// through workflow-aware verification and attempt-guarded commit before generic
+// completion replay can consume it. Transient DB errors return an error without
+// marking the outbox delivered so the receipt remains pending.
+func ReconcileWorkflowResultReceipt(ctx context.Context, st *store.Store, ob *Outbox, expectedAttemptID string, rec OutboxRecord) (bool, error) {
+	status := store.Status(rec.Status)
+	if status != store.Succeeded && status != store.Failed {
+		status = store.Failed
+	}
+	payload := compactJSONPayload(rec.Payload)
+	if rec.AttemptID == "" || rec.AttemptID != expectedAttemptID {
+		if expectedAttemptID != "" {
+			if _, err := st.RejectWorkflowAttemptCompletion(ctx, expectedAttemptID, rec.EventID, status, payload, "receipt_identity_mismatch"); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrCompletionConflict) {
+				return false, err
+			}
+		}
+		if ob != nil {
+			if err := ob.MarkDelivered(rec.EventID); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if !outboxRecordDigestMatches(rec) {
+		if _, err := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "receipt_digest_mismatch"); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrCompletionConflict) {
+			return false, err
+		}
+		if ob != nil {
+			if err := ob.MarkDelivered(rec.EventID); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	step, err := st.WorkflowStepForAttempt(ctx, rec.AttemptID)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "unknown_workflow_attempt"); rejErr != nil && !errors.Is(rejErr, sql.ErrNoRows) && !errors.Is(rejErr, store.ErrCompletionConflict) {
+			return false, rejErr
+		}
+		if ob != nil {
+			if err := ob.MarkDelivered(rec.EventID); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	var snapshot workflow.LaunchSnapshot
+	if err := json.Unmarshal(step.SnapshotJSON, &snapshot); err != nil {
+		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "invalid_pinned_snapshot"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
+			return false, rejErr
+		}
+		if ob != nil {
+			if err := ob.MarkDelivered(rec.EventID); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	port, found := workflow.ResolveStepPort(&snapshot, step.StepKey, step.StepID)
+	if !found {
+		if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "missing_output_contract"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
+			return false, rejErr
+		}
+		if ob != nil {
+			if err := ob.MarkDelivered(rec.EventID); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	if status == store.Succeeded && workflow.IsShapedPort(port) {
+		schema, err := workflow.PortResultSchema(port)
+		if err != nil || workflow.ValidateResultPayload(schema, payload) != nil {
+			if _, rejErr := st.RejectWorkflowAttemptCompletion(ctx, rec.AttemptID, rec.EventID, status, payload, "invalid_payload"); rejErr != nil && !errors.Is(rejErr, store.ErrCompletionConflict) {
+				return false, rejErr
+			}
+			if ob != nil {
+				if err := ob.MarkDelivered(rec.EventID); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		}
+	}
+
+	disp, err := st.CompleteWorkflowAttempt(ctx, rec.AttemptID, rec.EventID, status, payload, "")
+	if errors.Is(err, store.ErrCompletionConflict) {
+		if ob != nil {
+			if markErr := ob.MarkDelivered(rec.EventID); markErr != nil {
+				return false, markErr
+			}
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ob != nil {
+		if err := ob.MarkDelivered(rec.EventID); err != nil {
+			return false, err
+		}
+	}
+	return disp.Outcome == "accepted", nil
+}
+
+// CompleteHostExit resolves whether an exited host belongs to a shaped workflow
+// step, a completion-only workflow step, or a standalone session before
+// committing its terminal status.
+func CompleteHostExit(ctx context.Context, st *store.Store, outboxRoot string, rec Record) (bool, error) {
+	if rec.AttemptID == "" {
+		return false, nil
+	}
+	exitCode := derefInt(rec.ExitCode)
+	eventID := "host-exit-" + rec.StartNonce
+	exitPayload := []byte(fmt.Sprintf(`{"exit_code":%d,"signal":%q}`, exitCode, rec.ExitSignal))
+
+	step, err := st.WorkflowStepForAttempt(ctx, rec.AttemptID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Standalone session: preserve existing exit-based completion.
+		status := store.Succeeded
+		if rec.ExitCode != nil && *rec.ExitCode != 0 {
+			status = store.Failed
+		}
+		disp, err := st.Complete(ctx, rec.AttemptID, eventID, status, exitPayload)
+		if err != nil {
+			if errors.Is(err, store.ErrCompletionConflict) {
+				return false, nil
+			}
+			return false, err
+		}
+		return disp.Outcome == "accepted", nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	var snapshot workflow.LaunchSnapshot
+	shaped := true
+	if json.Unmarshal(step.SnapshotJSON, &snapshot) == nil {
+		if port, ok := workflow.ResolveStepPort(&snapshot, step.StepKey, step.StepID); ok {
+			shaped = workflow.IsShapedPort(port)
+		}
+	}
+
+	if shaped {
+		// First try reconciling any pending durable workflow-result receipt.
+		if outboxRoot != "" {
+			if ob, obErr := NewOutbox(outboxRoot, rec.AttemptID); obErr == nil {
+				pending, pendErr := ob.Pending()
+				if pendErr != nil {
+					return false, pendErr
+				}
+				for _, pendingRec := range pending {
+					if pendingRec.EventID != WorkflowResultEventID {
+						continue
+					}
+					accepted, recErr := ReconcileWorkflowResultReceipt(ctx, st, ob, rec.AttemptID, pendingRec)
+					if recErr != nil {
+						return false, recErr
+					}
+					if accepted {
+						return true, nil
+					}
+				}
+			}
+		}
+
+		// Check if the step was already committed (e.g. from an earlier receipt).
+		node, nodeErr := st.Node(ctx, step.NodeID)
+		if nodeErr != nil {
+			return false, nodeErr
+		}
+		if node.AttemptID == nil || *node.AttemptID != rec.AttemptID ||
+			(node.Status != store.Running && node.Status != store.WaitingForInput && node.Status != store.Stopping) {
+			return false, nil
+		}
+
+		msg := "harness exited without submitting its required outputs"
+		if rec.ExitCode == nil || *rec.ExitCode != 0 {
+			msg = fmt.Sprintf("harness exited unsuccessfully (code %d, signal %s)", exitCode, rec.ExitSignal)
+		}
+		disp, err := st.CompleteWorkflowAttempt(ctx, rec.AttemptID, eventID, store.Failed, exitPayload, msg)
+		if errors.Is(err, store.ErrCompletionConflict) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return disp.Outcome == "accepted", nil
+	}
+
+	// Completion-only workflow step: preserve exit-based success.
+	if rec.ExitCode == nil || *rec.ExitCode != 0 {
+		msg := fmt.Sprintf("harness exited unsuccessfully (code %d, signal %s)", exitCode, rec.ExitSignal)
+		disp, err := st.CompleteWorkflowAttempt(ctx, rec.AttemptID, eventID, store.Failed, exitPayload, msg)
+		if errors.Is(err, store.ErrCompletionConflict) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return disp.Outcome == "accepted", nil
+	}
+	disp, err := st.CompleteWorkflowAttempt(ctx, rec.AttemptID, eventID, store.Succeeded, []byte("{}"), "")
+	if errors.Is(err, store.ErrCompletionConflict) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return disp.Outcome == "accepted", nil
 }

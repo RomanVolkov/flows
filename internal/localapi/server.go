@@ -17,10 +17,29 @@ import (
 	"github.com/romanvolkov/flows/internal/builtin"
 	"github.com/romanvolkov/flows/internal/engine"
 	"github.com/romanvolkov/flows/internal/envvars"
+	"github.com/romanvolkov/flows/internal/host"
 	"github.com/romanvolkov/flows/internal/paths"
 	"github.com/romanvolkov/flows/internal/schedule"
 	"github.com/romanvolkov/flows/internal/store"
 )
+
+func reconcileDaemonStartup(ctx context.Context, state *store.Store, sessions *SessionManager, runs *RunManager) (host.ReconcileReport, error) {
+	report, err := sessions.Reconcile(ctx)
+	if err != nil {
+		return report, fmt.Errorf("reconcile sessions: %w", err)
+	}
+	if err := runs.ReconcileIntents(ctx); err != nil {
+		return report, fmt.Errorf("reconcile launch intents: %w", err)
+	}
+	standaloneLive, err := sessions.ReconcileOrphanedWorkflowHosts(ctx)
+	if err != nil {
+		return report, fmt.Errorf("reconcile workflow hosts: %w", err)
+	}
+	if err := state.MarkUnfinishedRunsInterrupted(ctx, standaloneLive...); err != nil {
+		return report, fmt.Errorf("mark interrupted workflows: %w", err)
+	}
+	return report, nil
+}
 
 func Run(ctx context.Context, home paths.Home, build string) error {
 	if err := home.InitRuntime(); err != nil {
@@ -47,13 +66,10 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	defer stop()
 
 	sessions := NewSessionManager(state, home.State)
-	if _, err := sessions.Reconcile(ctx); err != nil {
-		return fmt.Errorf("reconcile sessions: %w", err)
-	}
 	runs := NewRunManager(home, state, sessions)
 	runs.SetWatcherContext(ctx)
-	if err := runs.ReconcileIntents(ctx); err != nil {
-		return fmt.Errorf("reconcile launch intents: %w", err)
+	if _, err := reconcileDaemonStartup(ctx, state, sessions, runs); err != nil {
+		return err
 	}
 	defer runs.DetachHosts()
 
@@ -65,9 +81,6 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	go runs.WatchAdoptedHosts(ctx)
 	libraryWorker := newLibraryReconciler(home)
 	go libraryWorker.run(ctx)
-	if err := state.MarkUnfinishedRunsInterrupted(ctx, sessions.LiveAttemptIDs()...); err != nil {
-		return fmt.Errorf("mark interrupted workflows: %w", err)
-	}
 	notifications, err := builtin.NewNotificationCenter(home.State)
 	if err != nil {
 		return err
@@ -150,7 +163,7 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 1 MiB")
 			return
 		}
-		if r.ContentLength != 0 && r.URL.Path != "/v1/runs" && r.URL.Path != "/v1/workflows/run" && r.URL.Path != "/v1/workflows/result" && r.URL.Path != "/v1/environment" && (r.URL.Path != "/v1/schedules" && r.URL.Path != "/v1/schedules/put") && !strings.HasPrefix(r.URL.Path, "/v1/library/") && !strings.HasPrefix(r.URL.Path, "/v1/settings") && !strings.HasPrefix(r.URL.Path, "/v1/questions/") {
+		if r.ContentLength != 0 && r.URL.Path != "/v1/runs" && r.URL.Path != "/v1/workflows/run" && r.URL.Path != "/v1/workflows/retry" && r.URL.Path != "/v1/workflows/result" && r.URL.Path != "/v1/environment" && (r.URL.Path != "/v1/schedules" && r.URL.Path != "/v1/schedules/put") && !strings.HasPrefix(r.URL.Path, "/v1/library/") && !strings.HasPrefix(r.URL.Path, "/v1/settings") && !strings.HasPrefix(r.URL.Path, "/v1/questions/") {
 			body := http.MaxBytesReader(w, r.Body, MaxBodyBytes)
 			n, err := io.Copy(io.Discard, body)
 			var tooLarge *http.MaxBytesError
@@ -192,6 +205,8 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			questions(w, r)
 		case "/v1/workflows/result":
 			workflows.submitHarnessResult(w, r)
+		case "/v1/workflows/retry":
+			workflows.serveRetry(w, r)
 		case "/v1/workflows", "/v1/workflows/run":
 			workflows.serveHTTP(w, r)
 		case "/v1/schedules", "/v1/schedules/put":
