@@ -76,10 +76,22 @@ func (a codexAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedL
 		argv = append(argv, spec.Prompt)
 	}
 
+	modeParts := []string{"interactive"}
+	if resume {
+		modeParts = append(modeParts, "resume")
+	}
+	if spec.Profile.CodexApprovalPolicy != "" {
+		modeParts = append(modeParts, "approval="+spec.Profile.CodexApprovalPolicy)
+	}
+	if spec.Profile.CodexSandboxMode != "" {
+		modeParts = append(modeParts, "sandbox="+spec.Profile.CodexSandboxMode)
+	}
+
 	return ResolvedLaunch{
 		Argv:                     argv,
 		Env:                      mergeCallbackEnv(os.Environ(), spec.CallbackEnv),
 		WorkDir:                  spec.WorkDir,
+		LaunchMode:               strings.Join(modeParts, " "),
 		Capabilities:             caps,
 		Profile:                  spec.Profile,
 		ConversationID:           convID,

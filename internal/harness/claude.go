@@ -73,10 +73,19 @@ func (a claudeAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (Resolved
 		argv = append(argv, spec.Prompt)
 	}
 
+	modeParts := []string{"interactive"}
+	if resume {
+		modeParts = append(modeParts, "resume")
+	}
+	if spec.Profile.ClaudePermissionMode != "" {
+		modeParts = append(modeParts, "permission_mode="+spec.Profile.ClaudePermissionMode)
+	}
+
 	return ResolvedLaunch{
 		Argv:                     argv,
 		Env:                      mergeCallbackEnv(os.Environ(), spec.CallbackEnv),
 		WorkDir:                  spec.WorkDir,
+		LaunchMode:               strings.Join(modeParts, " "),
 		Capabilities:             caps,
 		Profile:                  spec.Profile,
 		ConversationID:           convID,

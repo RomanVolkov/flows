@@ -40,6 +40,7 @@ type workflowRunner struct {
 	cancellations map[string]context.CancelFunc
 	wg            sync.WaitGroup
 	scheduler     *schedule.Scheduler
+	cliBinary     string
 }
 
 func (r *workflowRunner) prepareLaunch(req workflowLaunchRequest) (store.NewWorkflowRun, *workflow.LaunchSnapshot, error) {
@@ -416,6 +417,13 @@ func (r *workflowRunner) invokePinnedPlugin(ctx context.Context, run store.Workf
 			return r.state.RecordWorkflowMilestone(ctx, step.NodeID, attempt.ID, name)
 		},
 	})
+}
+
+func (r *workflowRunner) cliPath() string {
+	if r != nil && r.cliBinary != "" {
+		return r.cliBinary
+	}
+	return workflowCLIPath()
 }
 
 // Prefer the CLI shipped next to the installed daemon before using PATH.

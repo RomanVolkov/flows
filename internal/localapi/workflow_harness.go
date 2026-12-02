@@ -141,7 +141,7 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 		callbackEnv["FLOWS_ATTEMPT_ID"] = attempt.ID
 		callbackEnv["FLOWS_ATTEMPT_TOKEN"] = scope.token
 		callbackEnv["FLOWS_WORKFLOW_SOCKET"] = r.library.home.Socket()
-		command := workflowCLIPath()
+		command := r.cliPath()
 		if command != "flows" {
 			command = "'" + strings.ReplaceAll(command, "'", "'\"'\"'") + "'"
 		}

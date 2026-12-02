@@ -92,6 +92,7 @@ type ResolvedLaunch struct {
 	Argv                     []string     `json:"argv"`
 	Env                      []string     `json:"env"`
 	WorkDir                  string       `json:"work_dir"`
+	LaunchMode               string       `json:"launch_mode,omitempty"`
 	Capabilities             Capabilities `json:"capabilities"`
 	Profile                  Profile      `json:"profile"`
 	ConversationID           string       `json:"conversation_id,omitempty"`

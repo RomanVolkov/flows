@@ -67,10 +67,19 @@ func (a agyAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedLau
 		argv = append(argv, "--prompt-interactive", spec.Prompt)
 	}
 
+	modeParts := []string{"interactive", "skip_permissions=true"}
+	if resume {
+		modeParts = append(modeParts, "resume")
+	}
+	if spec.Profile.AgyMode != "" {
+		modeParts = append(modeParts, "mode="+spec.Profile.AgyMode)
+	}
+
 	return ResolvedLaunch{
 		Argv:                     argv,
 		Env:                      mergeCallbackEnv(os.Environ(), spec.CallbackEnv),
 		WorkDir:                  spec.WorkDir,
+		LaunchMode:               strings.Join(modeParts, " "),
 		Capabilities:             caps,
 		Profile:                  spec.Profile,
 		ConversationID:           convID,

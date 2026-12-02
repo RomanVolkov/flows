@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/romanvolkov/flows/internal/config"
 	"github.com/romanvolkov/flows/internal/harness"
 	"github.com/romanvolkov/flows/internal/host"
+	"github.com/romanvolkov/flows/internal/paths"
 	"github.com/romanvolkov/flows/internal/store"
 	"github.com/romanvolkov/flows/internal/workflow"
 )
@@ -250,5 +254,406 @@ outputs:
 	adopted, ok := sessionsAfterRestart.Adopted(active.SessionID)
 	if !ok || adopted.Host.PID != active.Host.PID || adopted.SocketPath != active.SocketPath {
 		t.Fatalf("workflow host identity changed after adoption: %+v", adopted)
+	}
+}
+
+func buildFlowsCLI(t *testing.T) string {
+	t.Helper()
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "../.."))
+	binary := filepath.Join(t.TempDir(), "flows")
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/flows")
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build flows cli: %v\n%s", err, output)
+	}
+	return binary
+}
+
+func shortSocketTestHome(t *testing.T) paths.Home {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "flows-ht-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("FLOWS_HOME", dir)
+	home, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := home.InitRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func startResultListener(t *testing.T, home paths.Home, runner *workflowRunner) {
+	t.Helper()
+	ln, err := net.Listen("unix", home.Socket())
+	if err != nil {
+		t.Fatalf("listen %s: %v", home.Socket(), err)
+	}
+	if err := os.Chmod(home.Socket(), 0600); err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/workflows/result" {
+				runner.submitHarnessResult(w, r)
+				return
+			}
+			writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+}
+
+func TestWorkflowHarnessCLIProducerConsumerFixture(t *testing.T) {
+	home := shortSocketTestHome(t)
+	cliBin := buildFlowsCLI(t)
+	workdir := t.TempDir()
+	consumedFile := filepath.Join(workdir, "consumed.txt")
+	cliOutFile := filepath.Join(workdir, "cli.out")
+	cliErrFile := filepath.Join(workdir, "cli.err")
+	cliExitFile := filepath.Join(workdir, "cli.exit")
+
+	script := filepath.Join(workdir, "codex-cli-fixture")
+	scriptBody := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+--version) echo 'codex-fixture 1.0.0'; exit 0 ;;
+--help) echo 'resume --ask-for-approval --sandbox'; exit 0 ;;
+esac
+printf '{"approved":true,"item_id":"item-42"}' | %q bridge result - >%q 2>%q
+echo "$?" >%q
+while :; do sleep 0.05; done
+`, cliBin, cliOutFile, cliErrFile, cliExitFile)
+	if err := os.WriteFile(script, []byte(scriptBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := config.LoadSettings(home.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Harnesses = map[harness.Kind]config.HarnessSettings{
+		harness.KindCodex: {
+			Executable:          script,
+			CodexApprovalPolicy: "never",
+			CodexSandboxMode:    "danger-full-access",
+		},
+	}
+	if _, err := config.SaveSettings(home.Settings(), settings.Revision, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(home.Workflows(), "producer-consumer")
+	writePackageFile(t, dir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: producer-consumer
+version: 1.0.0
+nodes:
+  producer:
+    uses: core.harness
+    with:
+      harness: codex
+      prompt: "Submit the required JSON object."
+    outputs:
+      approved: {type: boolean, required: true}
+      item_id: {type: string, required: true}
+  consumer:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args: ['-c', 'printf "approved=%%s item_id=%%s\n" "$1" "$2" > %s', '--', '${{ nodes.producer.outputs.approved }}', '${{ nodes.producer.outputs.item_id }}']
+outputs:
+  approved: ${{ nodes.producer.outputs.approved }}
+  item_id: ${{ nodes.producer.outputs.item_id }}
+`, consumedFile))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	runnerCtx, cancelRunner := context.WithCancel(ctx)
+	st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	worker := newLibraryReconciler(home)
+	worker.reconcile(ctx)
+	sessions := NewSessionManager(st, home.State)
+	runs := NewRunManager(home, st, sessions)
+	runs.hostBinary = buildFlowsHost(t)
+	defer runs.CloseHosts()
+
+	runner := &workflowRunner{
+		ctx:           runnerCtx,
+		state:         st,
+		library:       worker,
+		runs:          runs,
+		cancellations: make(map[string]context.CancelFunc),
+		cliBinary:     cliBin,
+	}
+	defer func() { cancelRunner(); runner.wg.Wait() }()
+	startResultListener(t, home, runner)
+
+	digest := worker.snapshot().Entries[0].Digest
+	req := workflowLaunchRequest{RequestID: "cli-fixture-1", WorkflowID: "producer-consumer", ExpectedDigest: digest, WorkDir: workdir}
+	spec, snap, err := runner.prepareLaunch(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := st.CreateWorkflowRun(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.start(run, spec, snap, req)
+
+	deadline := time.NewTicker(25 * time.Millisecond)
+	defer deadline.Stop()
+	var finalRun store.WorkflowRun
+	for {
+		finalRun, err = st.WorkflowRunByRequest(ctx, "cli-fixture-1")
+		if err == nil && finalRun.Status == store.Succeeded {
+			break
+		}
+		if err == nil && finalRun.Status == store.Failed {
+			cliErr, _ := os.ReadFile(cliErrFile)
+			t.Fatalf("workflow failed: run=%+v cliStderr=%q", finalRun, string(cliErr))
+		}
+		select {
+		case <-ctx.Done():
+			cliErr, _ := os.ReadFile(cliErrFile)
+			t.Fatalf("timed out waiting for workflow: cliStderr=%q", string(cliErr))
+		case <-deadline.C:
+		}
+	}
+
+	var storedOut map[string]any
+	if err := json.Unmarshal(finalRun.Outputs, &storedOut); err != nil {
+		t.Fatalf("unmarshal run outputs: %v", err)
+	}
+	if storedOut["approved"] != true || storedOut["item_id"] != "item-42" {
+		t.Fatalf("unexpected workflow outputs: %+v", storedOut)
+	}
+
+	var producerOutputs, attemptID string
+	if err := st.DB().QueryRowContext(ctx, `SELECT COALESCE(ws.outputs_json,''), COALESCE(n.active_attempt_id,'')
+		FROM workflow_steps ws JOIN nodes n ON n.id = ws.node_id
+		WHERE ws.run_id = ? AND ws.step_id = 'producer'`, finalRun.RunID).Scan(&producerOutputs, &attemptID); err != nil {
+		t.Fatal(err)
+	}
+	if attemptID == "" {
+		t.Fatal("expected recorded producer attempt_id")
+	}
+	if producerOutputs != `{"approved":true,"item_id":"item-42"}` {
+		t.Fatalf("stored producer outputs_json = %q", producerOutputs)
+	}
+
+	consumed, err := os.ReadFile(consumedFile)
+	if err != nil {
+		t.Fatalf("consumer did not write output file: %v", err)
+	}
+	if strings.TrimSpace(string(consumed)) != "approved=true item_id=item-42" {
+		t.Fatalf("unexpected consumer invocation output: %q", string(consumed))
+	}
+
+	cliOut, _ := os.ReadFile(cliOutFile)
+	cliExit, _ := os.ReadFile(cliExitFile)
+	if strings.TrimSpace(string(cliExit)) != "0" || !strings.Contains(string(cliOut), "Workflow result saved.") {
+		t.Fatalf("unexpected cli result: exit=%q stdout=%q", strings.TrimSpace(string(cliExit)), string(cliOut))
+	}
+}
+
+func TestWorkflowHarnessRealProviderFixture(t *testing.T) {
+	rawProviders := strings.TrimSpace(os.Getenv("FLOWS_REAL_HARNESS_TESTS"))
+	if rawProviders == "" {
+		t.Skip("set FLOWS_REAL_HARNESS_TESTS=codex,claude,agy to run real provider fixtures")
+	}
+	requested := map[harness.Kind]bool{}
+	if rawProviders == "1" || strings.EqualFold(rawProviders, "all") {
+		requested[harness.KindCodex] = true
+		requested[harness.KindClaude] = true
+		requested[harness.KindAgy] = true
+	} else {
+		for _, part := range strings.Split(rawProviders, ",") {
+			if k := harness.Kind(strings.TrimSpace(part)); k != "" {
+				requested[k] = true
+			}
+		}
+	}
+
+	cliBin := buildFlowsCLI(t)
+	hostBin := buildFlowsHost(t)
+
+	for _, kind := range []harness.Kind{harness.KindCodex, harness.KindClaude, harness.KindAgy} {
+		if !requested[kind] {
+			continue
+		}
+		t.Run(string(kind), func(t *testing.T) {
+			adapter, err := harness.ForKind(kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps, err := adapter.Probe(t.Context(), "")
+			if err != nil {
+				t.Logf("UNVERIFIED provider=%s reason=%v", kind, err)
+				t.Skipf("provider %s unavailable: %v", kind, err)
+			}
+			settings := config.DefaultSettings()
+			prof := config.ProfileFromSettings(kind, settings)
+			launchPreview, err := adapter.BuildLaunch(caps, harness.LaunchSpec{Profile: prof, WorkDir: t.TempDir(), Prompt: "probe"})
+			if err != nil {
+				t.Fatalf("build launch preview: %v", err)
+			}
+			t.Logf("provider=%s version=%q launch_mode=%q", kind, caps.Version, launchPreview.LaunchMode)
+
+			home := shortSocketTestHome(t)
+			if _, err := config.SaveSettings(home.Settings(), 0, settings); err != nil {
+				t.Fatal(err)
+			}
+			workdir := t.TempDir()
+			consumedFile := filepath.Join(workdir, "consumed.txt")
+			itemID := fmt.Sprintf("real-%s-01", kind)
+
+			dir := filepath.Join(home.Workflows(), "real-provider-fixture")
+			writePackageFile(t, dir, "workflow.yaml", fmt.Sprintf(`schema: flows/v1
+id: real-provider-fixture
+version: 1.0.0
+nodes:
+  producer:
+    uses: core.harness
+    with:
+      harness: %s
+      prompt: "Immediately run the bridge result command using your shell/command tool to submit the exact JSON object {\"approved\":true,\"item_id\":\"%s\"}. Do not ask questions or modify files."
+    outputs:
+      approved: {type: boolean, required: true}
+      item_id: {type: string, required: true}
+  consumer:
+    uses: core.command
+    with:
+      command: /bin/sh
+      args: ['-c', 'printf "approved=%%s item_id=%%s\n" "$1" "$2" > %s', '--', '${{ nodes.producer.outputs.approved }}', '${{ nodes.producer.outputs.item_id }}']
+outputs:
+  approved: ${{ nodes.producer.outputs.approved }}
+  item_id: ${{ nodes.producer.outputs.item_id }}
+`, kind, itemID, consumedFile))
+
+			ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+			defer cancel()
+			runnerCtx, cancelRunner := context.WithCancel(ctx)
+			st, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			worker := newLibraryReconciler(home)
+			worker.reconcile(ctx)
+			sessions := NewSessionManager(st, home.State)
+			runs := NewRunManagerWithHostBinary(home, st, sessions, hostBin)
+			defer runs.CloseHosts()
+
+			runner := &workflowRunner{
+				ctx:           runnerCtx,
+				state:         st,
+				library:       worker,
+				runs:          runs,
+				cancellations: make(map[string]context.CancelFunc),
+				cliBinary:     cliBin,
+			}
+			defer func() { cancelRunner(); runner.wg.Wait() }()
+			startResultListener(t, home, runner)
+
+			digest := worker.snapshot().Entries[0].Digest
+			req := workflowLaunchRequest{RequestID: "real-" + string(kind), WorkflowID: "real-provider-fixture", ExpectedDigest: digest, WorkDir: workdir}
+			spec, snap, err := runner.prepareLaunch(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, _, err := st.CreateWorkflowRun(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.start(run, spec, snap, req)
+
+			readPreview := func() string {
+				runs.mu.Lock()
+				var previews []string
+				for _, h := range runs.hosts {
+					text := harness.SanitizeTerminalOutput(h.Preview())
+					if text != "" {
+						previews = append(previews, text)
+					}
+				}
+				runs.mu.Unlock()
+				out := strings.Join(previews, "\n---\n")
+				if len(out) > 2000 {
+					out = out[len(out)-2000:]
+				}
+				return out
+			}
+
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			var finalRun store.WorkflowRun
+			for {
+				finalRun, err = st.WorkflowRunByRequest(ctx, req.RequestID)
+				if err == nil && (finalRun.Status == store.Succeeded || finalRun.Status == store.Failed) {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					screen := readPreview()
+					t.Logf("provider=%s timeout screen:\n%s", kind, screen)
+					if strings.Contains(screen, "OAuth") || strings.Contains(screen, "authenticate") || strings.Contains(screen, "login") || strings.Contains(screen, "Sign in") || strings.Contains(screen, "Select login method") || strings.Contains(screen, "Let's get started") || strings.Contains(screen, "Welcome to Claude Code") {
+						t.Logf("UNVERIFIED provider=%s auth/config unavailable", kind)
+						t.Skipf("provider %s unavailable (auth/onboarding required)", kind)
+					}
+					t.Fatalf("provider=%s timed out waiting for result (status=%s)", kind, finalRun.Status)
+				case <-ticker.C:
+				}
+			}
+
+			var producerOutputs, attemptID, stepErr string
+			_ = st.DB().QueryRowContext(ctx, `SELECT COALESCE(ws.outputs_json,''), COALESCE(n.active_attempt_id,''), COALESCE(ws.error,'')
+				FROM workflow_steps ws JOIN nodes n ON n.id = ws.node_id
+				WHERE ws.run_id = ? AND ws.step_id = 'producer'`, finalRun.RunID).Scan(&producerOutputs, &attemptID, &stepErr)
+			consumed, _ := os.ReadFile(consumedFile)
+
+			t.Logf("provider=%s status=%s attempt_id=%s outputs=%s consumer=%q error=%q",
+				kind, finalRun.Status, attemptID, producerOutputs, strings.TrimSpace(string(consumed)), stepErr)
+
+			if finalRun.Status != store.Succeeded {
+				// Inspect sanitized screen output for auth/config unavailability without leaking tokens.
+				for _, s := range sessions.List() {
+					if s.AttemptID == attemptID {
+						snapBytes, _ := os.ReadFile(filepath.Join(home.State, "hosts", s.SessionID, "snapshot.bin"))
+						text := harness.SanitizeTerminalOutput(snapBytes)
+						if strings.Contains(text, "OAuth") || strings.Contains(text, "authenticate") || strings.Contains(text, "login") {
+							t.Logf("UNVERIFIED provider=%s auth/config unavailable", kind)
+							t.Skipf("provider %s unavailable (auth required)", kind)
+						}
+					}
+				}
+				t.Fatalf("provider=%s workflow failed: %s", kind, stepErr)
+			}
+			if strings.TrimSpace(string(consumed)) != fmt.Sprintf("approved=true item_id=%s", itemID) {
+				t.Fatalf("provider=%s unexpected consumer output: %q", kind, string(consumed))
+			}
+		})
 	}
 }
