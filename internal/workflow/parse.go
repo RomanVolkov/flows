@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/romanvolkov/flows/internal/catalog"
 	"gopkg.in/yaml.v3"
 )
 
@@ -86,16 +87,17 @@ type HarnessOutputsSpec struct {
 
 // NodeSpec declares one workflow step.
 type NodeSpec struct {
-	ID       string              `yaml:"-" json:"id"`
-	Uses     string              `yaml:"uses" json:"uses,omitempty"`
-	Workflow string              `yaml:"workflow" json:"workflow,omitempty"`
-	When     string              `yaml:"when" json:"when,omitempty"`
-	Needs    []string            `yaml:"needs" json:"needs,omitempty"`
-	ForEach  *ForEachSpec        `yaml:"for_each" json:"for_each,omitempty"`
-	Repeat   *RepeatSpec         `yaml:"repeat" json:"repeat,omitempty"`
-	Watch    *WatchSpec          `yaml:"watch" json:"watch,omitempty"`
-	With     map[string]any      `yaml:"with" json:"with,omitempty"`
-	Outputs  *HarnessOutputsSpec `yaml:"-" json:"outputs,omitempty"`
+	Timeout  catalog.PluginTimeout `yaml:"-" json:"timeout,omitempty"`
+	ID       string                `yaml:"-" json:"id"`
+	Uses     string                `yaml:"uses" json:"uses,omitempty"`
+	Workflow string                `yaml:"workflow" json:"workflow,omitempty"`
+	When     string                `yaml:"when" json:"when,omitempty"`
+	Needs    []string              `yaml:"needs" json:"needs,omitempty"`
+	ForEach  *ForEachSpec          `yaml:"for_each" json:"for_each,omitempty"`
+	Repeat   *RepeatSpec           `yaml:"repeat" json:"repeat,omitempty"`
+	Watch    *WatchSpec            `yaml:"watch" json:"watch,omitempty"`
+	With     map[string]any        `yaml:"with" json:"with,omitempty"`
+	Outputs  *HarnessOutputsSpec   `yaml:"-" json:"outputs,omitempty"`
 }
 
 // Definition is the parsed workflow definition with preserved syntax tree and AST locations.
@@ -223,6 +225,14 @@ func ParseBytes(file string, data []byte) (*Definition, []Diagnostic) {
 				continue
 			}
 			ns.ID = nodeID
+			if field := findMappingValue(valNode, "timeout"); field != nil {
+				timeout, err := catalog.ParsePluginTimeout(field)
+				if err != nil {
+					diags = append(diags, Diagnostic{File: file, Line: field.Line, Column: field.Column, Field: "nodes." + nodeID + ".timeout", Code: "invalid_timeout", Severity: "error", Message: err.Error()})
+					continue
+				}
+				ns.Timeout = timeout
+			}
 			if outNode := findMappingValue(valNode, "outputs"); outNode != nil {
 				parsedOut, err := parseHarnessOutputs(outNode)
 				if err != nil {

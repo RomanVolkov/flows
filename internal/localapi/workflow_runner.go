@@ -423,7 +423,9 @@ func (r *workflowRunner) invokePinnedPlugin(ctx context.Context, run store.Workf
 	if !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), step.BinaryDigest) {
 		return plugin.InvokeResult{}, fmt.Errorf("pinned tool %s failed binary integrity verification", step.ToolID)
 	}
+	timeout := time.Duration(snapshot.Compiled.PluginTimeouts[node.ID])
 	return plugin.NewRegistry(home).InvokePinned(ctx, step.ToolID, step.CacheKey, plugin.InvokeConfig{
+		Timeout:   timeout,
 		Operation: node.Uses, AttemptID: attempt.ID, RunID: run.RunID, RequestID: step.InvocationID, Input: with, Cursor: cursor,
 		OnMilestone: func(name string) error {
 			if snapshot == nil || !slices.Contains(snapshot.Compiled.Definition.Milestones, name) {

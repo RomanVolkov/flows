@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultTimeout        = 30 * time.Second
+	defaultTimeout        = 60 * time.Second
 	defaultMaxOutputBytes = 4 * 1024 * 1024
 )
 
@@ -240,13 +240,13 @@ func Invoke(ctx context.Context, cfg InvokeConfig) (InvokeResult, error) {
 			_ = stdin.Close()
 			_ = cmd.Wait()
 			result.Diagnostics = stderr.String()
-			return result, nil
+			return result, ctx.Err()
 		case "observation":
 			result.Observation = frame.Observation
 			_ = stdin.Close()
 			_ = cmd.Wait()
 			result.Diagnostics = stderr.String()
-			return result, nil
+			return result, ctx.Err()
 		case "error":
 			_ = stdin.Close()
 			_ = cmd.Wait()

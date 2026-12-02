@@ -18,3 +18,26 @@ Schema versions:
 5. Import the validated package from **New → Import a workflow or external tool**.
 
 The bundled `validate-package` workflow runs the same validator as a tool node. Pass the local package directory as its `directory` input. The command emits the JSON diagnostic report and exits nonzero for an invalid package.
+
+## Plugin invocation timeout
+
+A plugin invocation has a 60-second default timeout. In `tool.yaml`, set `operations[].timeout` on an operation with `execution_kind: plugin`. A workflow can override that value for a particular call with `nodes.<id>.timeout` alongside `uses`. Both accept a positive Go duration string such as `500ms`, `5m`, or `1h30m`.
+
+```yaml
+# tool.yaml fragment
+operations:
+  - id: mr-review.prepare
+    description: Prepare a review checkout and collect evidence
+    execution_kind: plugin
+    timeout: 5m
+```
+
+```yaml
+# workflow.yaml fragment
+nodes:
+  prepare:
+    uses: mr-review.prepare
+    timeout: 10m
+```
+
+The node setting takes precedence over the operation setting, followed by the default. Each invocation, including each watch poll or fan-out item, gets its own budget. An earlier parent deadline or cancellation still stops the invocation. The watch deadline governs the overall observation period.

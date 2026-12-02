@@ -88,12 +88,11 @@ nodes:
     retry:
       max_attempts: 2
       backoff: 30s
-    timeout: 20m
 milestones:
   plan-approved: cross-review
 ```
 
-A step defaults to one attempt. An author can declare a positive attempt limit, bounded backoff duration and an execution timeout. A timeout requests cancellation, waits for the runtime acknowledgement and records the attempt outcome. Retry externally visible operations only when their recorded effect can be reconciled. For v1 combine iteration with collection processing by putting the loop in a child workflow and mapping the parent over that child. Each invocation receives its own artifacts and iteration count. A schedule supplies its own bindings and time zone outside the portable workflow definition.
+A step defaults to one attempt. An author can declare a positive attempt limit, bounded backoff duration and a plugin invocation timeout on plugin nodes. A timeout requests cancellation, waits for the runtime acknowledgement and records the attempt outcome. Retry externally visible operations only when their recorded effect can be reconciled. For v1 combine iteration with collection processing by putting the loop in a child workflow and mapping the parent over that child. Each invocation receives its own artifacts and iteration count. A schedule supplies its own bindings and time zone outside the portable workflow definition.
 
 A workflow author can reference an asset in the same package by a relative path. A plugin may export a named prompt by a manifest mapping such as `prompts: {review: ./prompts/review.md}`. A harness node can then use `prompt_template: tool://text-tools/prompts/review` if that prompt is declared. Resolve the owner from the locked revision and include it during export even if the workflow calls no operation from that plugin. Expose the final prompt preview with input provenance before launch.
 
@@ -204,3 +203,26 @@ review-open-prs.flows
 4. Show New / Identical / Conflict per package, expected tools, external requirements, and missing credentials. Reuse identical content. Let the user keep the current revision or explicitly install a conflicting revision side by side in the immutable digest-keyed package store without overwriting the user’s editable working copy. Keep the existing active alias unless the user chooses to switch it. Resolve references inside the imported workflow to its lock. Display unsupported engine and SDK versions without partial activation.
 5. Stage and validate all packages, build opted-in tools and atomically publish one catalog generation. Use a durable import transaction journal to recover if the process dies between file promotion and DB commit. Failed/cancelled imports preserve the previous active catalog and retain diagnostics. Any unavailable prerequisite remains visible in readiness.
 6. Verify with `flows export workflow review-open-prs --output review-open-prs.flows`, transfer only that file, `flows import --preview review-open-prs.flows`, import, then validate and run in a fresh home. The conformance suite includes an offline nested-workflow/tool-source round trip with a locally installed compiler, an initially empty Go module cache and GOPROXY=off, a corrupt hash, a conflicting revision, an interrupted import, and an archive exported a second time with identical contents.
+
+## Plugin invocation timeout
+
+A plugin invocation has a 60-second default timeout. In `tool.yaml`, set `operations[].timeout` on an operation with `execution_kind: plugin`. A workflow can override that value for a particular call with `nodes.<id>.timeout` alongside `uses`. Both accept a positive Go duration string such as `500ms`, `5m`, or `1h30m`.
+
+```yaml
+# tool.yaml fragment
+operations:
+  - id: mr-review.prepare
+    description: Prepare a review checkout and collect evidence
+    execution_kind: plugin
+    timeout: 5m
+```
+
+```yaml
+# workflow.yaml fragment
+nodes:
+  prepare:
+    uses: mr-review.prepare
+    timeout: 10m
+```
+
+The node setting takes precedence over the operation setting, followed by the default. Each invocation, including each watch poll or fan-out item, gets its own budget. An earlier parent deadline or cancellation still stops the invocation. The watch deadline governs the overall observation period.

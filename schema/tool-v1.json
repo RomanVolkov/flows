@@ -64,6 +64,11 @@
             "type": "string",
             "enum": ["command", "harness", "workflow", "plugin", "wait", "notify"]
           },
+          "timeout": {
+              "type": "string",
+              "pattern": "^\\+?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$",
+              "description": "Positive Go duration for one plugin invocation, for example 5m or 500ms. Defaults to the operation timeout, then 60s."
+            },
           "read_only": { "type": "boolean" },
           "input_schema": { "type": "object" },
           "output_schema": { "type": "object" },

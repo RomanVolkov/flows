@@ -107,6 +107,7 @@ type toolManifestYAML struct {
 		Description   string         `yaml:"description"`
 		Help          string         `yaml:"help"`
 		ExecutionKind string         `yaml:"execution_kind"`
+		Timeout       yaml.Node      `yaml:"timeout"`
 		ReadOnly      bool           `yaml:"read_only"`
 		InputSchema   map[string]any `yaml:"input_schema"`
 		OutputSchema  map[string]any `yaml:"output_schema"`
@@ -424,6 +425,16 @@ func ParseToolManifest(dir, origin, digest string, enabled bool) (catalog.Packag
 		default:
 			return catalog.PackageProvenance{}, fmt.Errorf("operation %q has unsupported execution_kind %q", o.ID, o.ExecutionKind)
 		}
+		var timeout catalog.PluginTimeout
+		if o.Timeout.Kind != 0 {
+			if o.ExecutionKind != "plugin" {
+				return catalog.PackageProvenance{}, fmt.Errorf("operation %q: timeout requires execution_kind plugin", o.ID)
+			}
+			timeout, err = catalog.ParsePluginTimeout(&o.Timeout)
+			if err != nil {
+				return catalog.PackageProvenance{}, fmt.Errorf("operation %q: %w", o.ID, err)
+			}
+		}
 		var inJSON, outJSON json.RawMessage
 		if len(o.InputSchema) > 0 {
 			inJSON, _ = json.Marshal(o.InputSchema)
@@ -433,6 +444,7 @@ func ParseToolManifest(dir, origin, digest string, enabled bool) (catalog.Packag
 		}
 		ops = append(ops, catalog.OperationDescriptor{
 			ID:            o.ID,
+			Timeout:       timeout,
 			Version:       tm.Version,
 			Description:   o.Description,
 			Help:          o.Help,

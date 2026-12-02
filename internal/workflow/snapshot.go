@@ -191,5 +191,12 @@ func computeSnapshotDigest(s *LaunchSnapshot) string {
 	for _, k := range opKeys {
 		h.Write([]byte("O:" + k + "=" + s.OperationVersions[k] + "\n"))
 	}
+	if s.Compiled != nil {
+		for _, id := range s.Compiled.Definition.NodeOrder {
+			if timeout := s.Compiled.PluginTimeouts[id]; timeout != 0 {
+				fmt.Fprintf(h, "timeout:%s=%d\n", id, timeout)
+			}
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -46,6 +46,7 @@ var (
 
 // OperationDescriptor defines a typed catalog operation and its runtime state.
 type OperationDescriptor struct {
+	Timeout       PluginTimeout   `json:"timeout,omitempty"`
 	ID            string          `json:"id"`
 	Version       string          `json:"version"`
 	Description   string          `json:"description"`

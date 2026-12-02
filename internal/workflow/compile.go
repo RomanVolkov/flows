@@ -46,10 +46,11 @@ type ExecutionRules struct {
 
 // CompiledWorkflow is the validated, catalog-resolved workflow artifact.
 type CompiledWorkflow struct {
-	Definition *Definition         `json:"definition"`
-	Ports      map[string]PortSpec `json:"ports"`
-	Edges      []CompiledEdge      `json:"edges"`
-	Rules      ExecutionRules      `json:"rules"`
+	PluginTimeouts map[string]catalog.PluginTimeout `json:"plugin_timeouts,omitempty"`
+	Definition     *Definition                      `json:"definition"`
+	Ports          map[string]PortSpec              `json:"ports"`
+	Edges          []CompiledEdge                   `json:"edges"`
+	Rules          ExecutionRules                   `json:"rules"`
 }
 
 // WorkflowLoader resolves nested workflow IDs or relative paths for recursion and type checks.
@@ -149,6 +150,9 @@ func TypeCheck(def *Definition) (*CompiledWorkflow, []Diagnostic) {
 	for _, nodeID := range def.NodeOrder {
 		ns := def.Nodes[nodeID]
 		prefix := "nodes." + nodeID
+		if ns.Timeout != 0 && ns.Workflow != "" {
+			addErr(prefix+".timeout", "invalid_timeout", "timeout requires a plugin operation")
+		}
 		if !identRe.MatchString(nodeID) {
 			addErr(prefix, "invalid_identifier", fmt.Sprintf("invalid node id %q", nodeID))
 		}
@@ -300,6 +304,19 @@ func resolveCatalog(cw *CompiledWorkflow, reg *catalog.Registry, loader Relative
 			if err != nil {
 				addErr(prefix+".uses", "unknown_operation", fmt.Sprintf("operation %q not found in catalog", ns.Uses))
 				continue
+			}
+			if ns.Timeout != 0 && op.ExecutionKind != catalog.ExecPlugin {
+				addErr(prefix+".timeout", "invalid_timeout", "timeout requires a plugin operation")
+			}
+			timeout := op.Timeout
+			if ns.Timeout != 0 {
+				timeout = ns.Timeout
+			}
+			if timeout != 0 && op.ExecutionKind == catalog.ExecPlugin {
+				if cw.PluginTimeouts == nil {
+					cw.PluginTimeouts = make(map[string]catalog.PluginTimeout)
+				}
+				cw.PluginTimeouts[nodeID] = timeout
 			}
 			if ns.Watch != nil && !op.ReadOnly {
 				addErr(prefix+".watch", "watch_not_readonly", fmt.Sprintf("watch requires a read-only operation, %q is not read-only", ns.Uses))
