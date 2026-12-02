@@ -1,6 +1,6 @@
 cask "flows" do
-  version "1.2.2"
-  sha256 "e0dd63ecaef9665fe22096d26689cca28e468cc0c208d5587372d9afc66d90d2"
+  version "1.2.3"
+  sha256 "6626eb741b2c4b1e5d7f7dfd9f6843e0be3ecbcc714206da70f287514fa3cfa7"
 
   url "https://github.com/RomanVolkov/flows/releases/download/v#{version}/Flows-#{version}-darwin-arm64.pkg"
   name "Flows"
