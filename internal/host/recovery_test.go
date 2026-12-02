@@ -334,3 +334,60 @@ func TestRecoverOfflineOutboxCompletion(t *testing.T) {
 		t.Fatalf("expected 0 pending outbox records, got %d (err=%v)", len(pending), err)
 	}
 }
+
+func TestRecoverIgnoresOrphanedExitedHostAndOutbox(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stateRoot := t.TempDir()
+	orphanAttemptID := "ORPHANATTEMPT0000000000000"
+
+	// Persist an exited host record referencing an attempt that no longer exists in the DB.
+	orphanDir := filepath.Join(stateRoot, "hosts", "h-orphan")
+	if err := os.MkdirAll(orphanDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exitCode := 0
+	orphanRec := Record{
+		HostID:     "h-orphan",
+		SessionID:  "s-orphan",
+		AttemptID:  orphanAttemptID,
+		StartNonce: "nonce-orphan",
+		Status:     "exited",
+		ExitCode:   &exitCode,
+	}
+	raw, err := json.Marshal(orphanRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(filepath.Join(orphanDir, "host.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also persist an orphaned generic outbox record for a missing attempt.
+	ob, err := NewOutbox(stateRoot, orphanAttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ob.Capture("evt-orphan-1", "succeeded", []byte(`{"result":"ok"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := ReconcileAll(ctx, st, filepath.Join(stateRoot, "hosts"), stateRoot)
+	if err != nil {
+		t.Fatalf("ReconcileAll should ignore orphaned attempts, got: %v", err)
+	}
+	if len(report.Completed) != 0 {
+		t.Fatalf("expected 0 completed attempts, got %v", report.Completed)
+	}
+	pending, err := ob.Pending()
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("expected orphaned outbox record to be marked delivered, got %d pending (err=%v)", len(pending), err)
+	}
+}

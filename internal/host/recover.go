@@ -218,6 +218,12 @@ func ReconcileAll(ctx context.Context, st *store.Store, hostsRoot, outboxRoot st
 						status = store.Failed
 					}
 					if _, err := st.Complete(ctx, rec.AttemptID, rec.EventID, status, rec.Payload); err != nil {
+						if errors.Is(err, sql.ErrNoRows) {
+							if err := ob.MarkDelivered(rec.EventID); err != nil {
+								return report, err
+							}
+							continue
+						}
 						if !errors.Is(err, store.ErrCompletionConflict) {
 							return report, fmt.Errorf("reconcile completion %s/%s: %w", rec.AttemptID, rec.EventID, err)
 						}
@@ -432,7 +438,7 @@ func CompleteHostExit(ctx context.Context, st *store.Store, outboxRoot string, r
 		}
 		disp, err := st.Complete(ctx, rec.AttemptID, eventID, status, exitPayload)
 		if err != nil {
-			if errors.Is(err, store.ErrCompletionConflict) {
+			if errors.Is(err, store.ErrCompletionConflict) || errors.Is(err, sql.ErrNoRows) {
 				return false, nil
 			}
 			return false, err
