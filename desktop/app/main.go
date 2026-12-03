@@ -79,7 +79,7 @@ func (a *App) OpenedFile() string {
 func (a *App) Request(action, payload string) (string, error) {
 	method, path := http.MethodGet, ""
 	switch action {
-	case "chooseArchive", "exportArchive", "previewArchive", "importArchive":
+	case "choosePackageFolder", "chooseArchive", "exportArchive", "previewArchive", "importArchive":
 		return a.archiveRequest(action, payload)
 	case "usage", "daily":
 		var filter struct {

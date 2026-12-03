@@ -55,7 +55,7 @@ If you installed through Homebrew, update with `brew update && brew upgrade --ca
 | **Deliver change** | Takes a change request, proposes task groups for approval, and has agents draft and review plans. |
 | **Validate package** | Checks a folder containing a workflow or tool manifest for configuration errors and missing dependencies. |
 
-To add a package, choose **New → Import a workflow or external tool** and select its folder.
+To add a package, choose **Settings → General → Workflows and tools → Import…** and select its folder or .flows archive.
 Once Flows prepares a workflow package, it appears in **Run a workflow**.
 
 ## Learn more

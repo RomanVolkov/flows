@@ -367,12 +367,9 @@ test('exports a workflow and previews its tools before importing the archive', a
   await page.getByLabel('Workflow to export').selectOption('review')
   await page.getByRole('button', { name: 'Export .flows…' }).click()
   await expect(page.getByRole('status')).toContainText('/shared/review.flows')
-  await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: /New session/ }).click()
-  const dialog = page.getByRole('dialog', { name: 'New session' })
-  await dialog.getByLabel('Scenario').selectOption('package')
+  await page.getByRole('button', { name: 'Import…', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import workflow or tool' })
   await dialog.getByRole('button', { name: 'Choose .flows file…' }).click()
-  await dialog.getByRole('button', { name: 'Validate' }).click()
   await expect(dialog.getByText('tool · reviewer · 2.0')).toBeVisible()
   await dialog.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(dialog).toHaveCount(0)
@@ -546,6 +543,7 @@ test('allows import while a workflow dependency is missing', async ({ page, laun
     const app = window.go.main.App
     const request = app.Request
     app.Request = async (action, payload) => {
+      if (action === 'choosePackageFolder') return JSON.stringify('/fixtures/workflow')
       if (action === 'validatePackage') return JSON.stringify({ id: 'needs-tool', kind: 'workflow',
         valid: false, importable: true, diagnostics: [{ file: 'workflow.yaml', line: 4, column: 3, message: 'Tool is missing' }] })
       if (action === 'previewPackage') return JSON.stringify({ version: '1.0.0', status: 'new' })
@@ -556,11 +554,10 @@ test('allows import while a workflow dependency is missing', async ({ page, laun
       return request(action, payload)
     }
   })
-  await page.getByRole('button', { name: /New session/ }).click()
-  const dialog = page.getByRole('dialog', { name: 'New session' })
-  await dialog.getByLabel('Scenario').selectOption('package')
-  await dialog.getByLabel('Package directory').fill('/fixtures/workflow')
-  await dialog.getByRole('button', { name: 'Validate', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Import…', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import workflow or tool' })
+  await dialog.getByRole('button', { name: 'Choose folder…' }).click()
   await expect(dialog.getByText('Tool is missing')).toBeVisible()
   await dialog.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(dialog).toHaveCount(0)
@@ -653,4 +650,27 @@ test('requires explicit version selection in the inspector when a pinned retry a
   // Clicking explicit version selection opens the New session / workflow picker dialog
   await selectVersionBtn.click()
   await expect(page.getByRole('dialog', { name: 'New session' })).toBeVisible()
+})
+
+test('shows why a selected package cannot be imported', async ({ page, launch }) => {
+  await launch()
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const request = app.Request
+    app.Request = async (action, payload) => {
+      if (action === 'choosePackageFolder') return JSON.stringify('/fixtures/broken')
+      if (action === 'validatePackage') return JSON.stringify({valid:false, importable:false,
+        diagnostics:[{file:'workflow.yaml',line:4,column:2,message:'Invalid node identifier'}]})
+      return request(action, payload)
+    }
+  })
+  await page.getByRole('button', {name:'Settings',exact:true}).click()
+  await page.getByRole('button', {name:'Import…',exact:true}).click()
+  const dialog = page.getByRole('dialog', {name:'Import workflow or tool'})
+  await dialog.getByRole('button', {name:'Choose folder…'}).click()
+  await expect(dialog.getByRole('alert')).toContainText('Package validation failed')
+  await expect(dialog.getByText('workflow.yaml:4:2 Invalid node identifier')).toBeVisible()
+  await expect(dialog.getByRole('button',{name:'Import',exact:true})).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog',{name:'Settings'})).toBeVisible()
 })

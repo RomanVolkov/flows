@@ -2,6 +2,7 @@
 // (each child no sibling leads to), and the whole graph is laid out in layers from left to right
 // along the edges; separate graphs and single nodes are packed in rows. Pure functions: the canvas
 // draws what they return.
+import { route, type Point } from './route'
 import type { Edge, Graph, Node } from '../graph'
 
 export const R = 22 // radius of a node
@@ -25,6 +26,7 @@ export interface Line {
   to: string
   reason?: string
   part?: boolean // a group to what it holds
+  bends: Point[]
   x1: number
   y1: number
   x2: number
@@ -62,17 +64,41 @@ function rim(b: Box, kind: string | undefined, toward: { x: number; y: number })
   const len = Math.hypot(dx, dy) || 1
   const ux = dx / len, uy = dy / len
   let t: number
-  if (kind === 'step') t = RIM / Math.max(Math.abs(ux), Math.abs(uy))
-  else if (kind === 'watch') t = RIM / (Math.abs(ux) + Math.abs(uy))
+  const x = Math.abs(ux), y = Math.abs(uy)
+  if (kind === 'step') {
+    const major = Math.max(x, y), minor = Math.min(x, y)
+    const corner = RIM / 3, flat = RIM - corner
+    t = RIM / major
+    if (minor * t > flat) {
+      const projection = flat * (x + y)
+      t = projection + Math.sqrt(projection ** 2 - 2 * flat ** 2 + corner ** 2)
+    }
+  } else if (kind === 'watch') t = RIM / (x + y)
+  else if (kind === 'group') t = RIM / Math.max(2 * y / Math.sqrt(3), x + y / Math.sqrt(3))
   else t = RIM
   return { x: c.x + ux * t, y: c.y + uy * t }
 }
 
-// line draws an edge from border to border
-function line(e: Edge & { part?: boolean }, a: Box, b: Box, g: Graph): Line {
-  const p = rim(a, g.nodes.get(a.id)?.kind, anchor(b))
-  const q = rim(b, g.nodes.get(b.id)?.kind, anchor(a))
-  return { from: e.from, to: e.to, reason: e.reason, part: e.part, x1: p.x, y1: p.y, x2: q.x, y2: q.y }
+function routedLines(links: Layout['links'], boxes: Map<string, Box>, g: Graph): Line[] {
+  const obstacles = [...boxes.values()].map(b => {
+    const c = anchor(b), pad = RIM + 3
+    return {id: b.id, left: c.x - pad, right: c.x + pad, top: c.y - pad, bottom: c.y + pad}
+  })
+  const lines: Line[] = []
+  for (const edge of links) {
+    const a = boxes.get(edge.from), b = boxes.get(edge.to)
+    if (!a || !b || a === b) continue
+    const start = anchor(a), end = anchor(b)
+    if (start.x === end.x && start.y === end.y) continue
+    const path = route(start, end, obstacles.filter(o => o.id !== a.id && o.id !== b.id))
+    if (path.length < 2) continue
+    const p = rim(a, g.nodes.get(a.id)?.kind, path[1])
+    const q = rim(b, g.nodes.get(b.id)?.kind, path[path.length - 2])
+    // Hide a connector when overlapping endpoints leave no visible shaft.
+    if (path.length === 2 && (q.x-p.x)*(end.x-start.x)+(q.y-p.y)*(end.y-start.y) <= 0) continue
+    lines.push({...edge, x1:p.x, y1:p.y, x2:q.x, y2:q.y, bends:path.slice(1,-1)})
+  }
+  return lines
 }
 
 const parentOf = (g: Graph, id: string) => {
@@ -107,12 +133,7 @@ export function layout(g: Graph): Layout {
   const top = arrange(items, edges, MAX_ROW)
   const boxes = new Map<string, Box>()
   top.place(0, 0, boxes)
-  const lines: Line[] = []
-  for (const e of edges) {
-    const a = boxes.get(e.from)
-    const b = boxes.get(e.to)
-    if (a && b && e.from !== e.to) lines.push(line(e, a, b, g))
-  }
+  const lines = routedLines(edges, boxes, g)
   return { boxes, lines, w: top.w, h: top.h, links: edges }
 }
 
@@ -297,7 +318,7 @@ export function shift(l: Layout, g: Graph, offsets: Offsets): Layout {
       placed.push(b)
     }
   }
-  const lines = l.lines.map((ln) => line(ln, boxes.get(ln.from)!, boxes.get(ln.to)!, g))
+  const lines = routedLines(l.links, boxes, g)
   let w = 0, h = 0
   for (const b of boxes.values()) (w = Math.max(w, b.x + b.w)), (h = Math.max(h, b.y + b.h))
   return { boxes, lines, w, h, links: l.links, own }

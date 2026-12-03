@@ -76,6 +76,7 @@ type Profile struct {
 
 // LaunchSpec describes a single harness launch or resume request.
 type LaunchSpec struct {
+	HostSetsNodeEnv bool // The detached host injects the Flows node identity after launch resolution.
 	Harness         Kind
 	WorkDir         string
 	Prompt          string
@@ -220,9 +221,9 @@ type TranscriptMeta struct {
 
 // TranscriptStore persists readable turns and sanitized terminal output in private storage.
 type TranscriptStore struct {
-	dir        string
-	metaPath   string
-	turnsPath  string
+	dir       string
+	metaPath  string
+	turnsPath string
 }
 
 // NewTranscriptStore opens durable transcript storage under dir (mode 0700).

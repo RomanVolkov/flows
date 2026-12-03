@@ -25,15 +25,6 @@
  }
  let error=$state(''), busy=$state(false), ready=$state(false), history=$state<string[]>([])
  let workflows=$state<WorkflowSummary[]>([])
- type ArchivePreview={manifest:{entry_id:string;packages:{kind:string;id:string;version:string}[]};status:string;engine_compatible:boolean}
- let archive=$state<ArchivePreview>()
- const archivePath=$derived(repo.trim().toLowerCase().endsWith('.flows'))
- async function browseArchive(){
-  try{
-   const path=await request<string>('chooseArchive')
-   if(path){repo=path;review=undefined;archive=undefined;error=''}
-  }catch(e){error=String(e)}
- }
  let workflowID=$state('')
  let workflowInputs=$state<Record<string,unknown>>({})
  let workflowErrors=$state<Record<string,string>>({})
@@ -42,7 +33,6 @@
  let workflowFetch=0
  const selectedWorkflow=$derived(workflows.find(w=>w.id===workflowID))
  let harnessesLoading=$state(true)
- let review=$state<{id:string;version:string;kind:string;status:string;valid:boolean;importable?:boolean;diagnostics:{file:string;line:number;column:number;message:string;severity:string}[]}>()
  let harnesses=$state<{id:string;version:string}[]>([])
  const harnessCacheKey='flows.available-harnesses.v1'
  let folder=$state<HTMLInputElement>()
@@ -65,7 +55,7 @@
 
  const id=crypto.randomUUID()
  function changeScenario(next:string){
-  scenario=next;review=undefined;archive=undefined;error=''
+  scenario=next;error=''
   if(next==='workflow')void loadWorkflows()
   else stopWorkflowRefresh()
  }
@@ -142,19 +132,6 @@
     const result=await request<{node_id:string}>('newSession',JSON.stringify({request_id:id,harness:agent,work_dir:repo.trim(),prompt}))
     rememberRepo()
     started(result.node_id)
-   }else if(archivePath){
-    if(!archive){archive=await request<ArchivePreview>('previewArchive',repo.trim());return}
-    if(archive.status==='conflict'||!archive.engine_compatible)return
-    await request('importArchive',repo.trim())
-   }else{
-    const body=JSON.stringify({directory:repo.trim()})
-    if(!review||!(review.importable??review.valid)){
-     const validation=await request<{valid:boolean;importable?:boolean;kind:string;id:string;diagnostics:{file:string;line:number;column:number;message:string;severity:string}[]}>('validatePackage',body)
-     if(!(validation.importable??validation.valid)){review={...validation,version:'',status:'invalid'};return}
-     const preview=await request<{version:string;status:string}>('previewPackage',body)
-     review={...validation,...preview};return
-    }
-    await request('importPackage',body)
    }
    close()
   }catch(e){error=String(e)}finally{busy=false}
@@ -164,7 +141,7 @@
  <form class="dialog" onsubmit={(e)=>{e.preventDefault();create()}}>
   <h2>New</h2>
   <label for="scenario">Scenario</label>
-  <select id="scenario" disabled={busy} use:focusScenario value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create or improve a tool or workflow</option><option value="package">Import a workflow or external tool</option></select>
+  <select id="scenario" disabled={busy} use:focusScenario value={scenario} onchange={e=>changeScenario(e.currentTarget.value)}><option value="session">Session · coding harness</option><option value="workflow">Run a workflow</option><option value="authoring">Create or improve a tool or workflow</option></select>
   {#if scenario==='authoring'}
    <fieldset class="choice-set"><legend>Package type</legend>
     <div class="kind-choice" role="group" aria-label="Package type"><button type="button" class:selected={authoringType==='workflow'} aria-pressed={authoringType==='workflow'} onclick={()=>chooseKind('workflow')}>Workflow</button><button type="button" class:selected={authoringType==='tool'} aria-pressed={authoringType==='tool'} onclick={()=>chooseKind('tool')}>Tool</button></div>
@@ -218,20 +195,11 @@
     <label for="repo">Working folder</label>
     <input id="repo" bind:value={repo} placeholder="Optional working folder"/>
    {/if}
-  {:else}
-   <label for="repo">Package directory or .flows archive</label>
-   <input id="repo" bind:this={folder} bind:value={repo} list="repos" disabled={busy} placeholder="Path to a package directory or .flows file" oninput={()=>{review=undefined;archive=undefined;error=''}}/>
-   <button type="button" disabled={busy} onclick={browseArchive}>Choose .flows file…</button>
-   {#if archive}<p class="hint">{archive.manifest.entry_id} · {archive.status==='conflict'?'Conflicts with an installed package':!archive.engine_compatible?'Incompatible archive':archive.status}</p>
-   <ul>{#each archive.manifest.packages as pkg}<li>{pkg.kind} · {pkg.id} · {pkg.version}</li>{/each}</ul>{/if}
-   <datalist id="repos">{#each history as path}<option value={path}></option>{/each}</datalist>
-   {#if review}<p class:valid={review.valid} class:invalid={!review.valid} class="hint">{review.valid?'Valid':review.importable?'Dependencies pending':'Needs fixes'} · {review.kind} · {review.id}{#if review.version} · {review.version} · {review.status}{/if}</p>
-   {#if review.diagnostics?.length}<ul class="diagnostics">{#each review.diagnostics as diagnostic}<li><code>{diagnostic.file}:{diagnostic.line}:{diagnostic.column}</code> {diagnostic.message}</li>{/each}</ul>{/if}{/if}
   {/if}
   {#if busy&&(scenario==='session'||scenario==='authoring')&&isGitRemote(repo.trim())}<p role="status" class="hint">Cloning repository…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="buttons"><small>⌘↩ submits · esc cancels</small><button type="button" onclick={close}>Cancel</button>
-   <button class="primary" disabled={busy||!ready||(scenario==='workflow'&&!selectedWorkflow)||((scenario==='session'||scenario==='authoring')&&(!harnesses.length||!harnesses.some(x=>x.id===agent)))||(scenario==='authoring'&&!idea.trim())||(scenario==='package'&&(!repo.trim()||archive?.status==='conflict'||archive?.engine_compatible===false))}>{busy?'Working…':scenario==='package'?(archive||review?.importable||review?.valid)?'Import':'Validate':'Create'}</button></div>
+   <button class="primary" disabled={busy||!ready||(scenario==='workflow'&&!selectedWorkflow)||((scenario==='session'||scenario==='authoring')&&(!harnesses.length||!harnesses.some(x=>x.id===agent)))||(scenario==='authoring'&&!idea.trim())}>{busy?'Working…':'Create'}</button></div>
  </form>
 </div>
 <style>
@@ -251,7 +219,6 @@
   .list .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   .list .kind { color: var(--text-3); font-size: 11px; white-space: nowrap; }
  .refresh{margin:0;font-size:11px}
- .diagnostics{margin:2px 0;padding-left:22px;color:var(--danger);font:11px/1.5 var(--mono);max-height:150px;overflow:auto}.diagnostics code{color:var(--text-3)}.valid{color:var(--green)}.invalid{color:var(--danger)}
  #agent{align-self:flex-start}
  .buttons{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px}
  small{margin:0 auto 0 0}

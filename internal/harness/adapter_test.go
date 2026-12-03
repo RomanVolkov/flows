@@ -310,6 +310,14 @@ func TestCodexNoDaemonAndScopedCallbackEnv(t *testing.T) {
 		t.Fatalf("did not expect --no-daemon without callback env: %v", plain.Argv)
 	}
 
+	// A regular Flows chat also needs its own node identity for child workflow launches.
+	for _, resume := range []bool{false, true} {
+		launch, err := adp.BuildLaunch(capsNew, LaunchSpec{HostSetsNodeEnv: true, WorkDir: workDir, Profile: prof, Resume: resume, ConversationID: "chat"})
+		if err != nil || !slices.Contains(launch.Argv, "--no-daemon") {
+			t.Fatalf("node-scoped Codex launch (resume=%v): %v, %v", resume, launch.Argv, err)
+		}
+	}
+
 	// With callback env, --no-daemon is passed and inherited callback vars are replaced cleanly.
 	t.Setenv("FLOWS_ATTEMPT_ID", "stale-attempt")
 	t.Setenv("FLOWS_ATTEMPT_TOKEN", "stale-token")

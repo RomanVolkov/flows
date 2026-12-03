@@ -137,3 +137,18 @@ describe('layout', () => {
       if (x !== y && x.id !== 'd' && y.id !== 'd') expect(overlap(x, y)).toBe(false)
   })
 })
+
+it('routes a shortcut around the middle node and returns to a straight line after dragging', () => {
+  const g = graph(['a','b','c'].map(id => node(id)), [
+    {from:'a', to:'b'}, {from:'b', to:'c'}, {from:'a', to:'c'},
+  ])
+  const layoutBefore = layout(g)
+  const edge = (l: ReturnType<typeof layout>) => l.lines.find(e => e.from === 'a' && e.to === 'c')!
+  const middle = anchor(layoutBefore.boxes.get('b')!)
+  const bends = edge(layoutBefore).bends
+  expect(bends).toHaveLength(2)
+  expect(bends[0].x).toBeLessThan(middle.x)
+  expect(bends[1].x).toBeGreaterThan(middle.x)
+  expect(Math.abs(bends[0].y - middle.y)).toBeGreaterThan(R)
+  expect(edge(shift(layoutBefore,g,{b:{x:0,y:160},c:{x:0,y:0}})).bends).toHaveLength(0)
+})

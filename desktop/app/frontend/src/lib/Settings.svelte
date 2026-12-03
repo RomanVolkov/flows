@@ -1,6 +1,7 @@
 <script lang="ts">
  import {request, type LibraryEntry, type LibrarySnapshot} from './workspace'
  import {configureTerminal} from './theme'
+ import PackageImport from './PackageImport.svelte'
  import WorkflowInputs from './WorkflowInputs.svelte'
  import {coerceWorkflowInputs} from './workflow'
  let {open=$bindable(false)}=$props()
@@ -56,7 +57,7 @@
  function close(){open=false}
  function toggle(){open=!open}
  function key(e:KeyboardEvent){
-  if(!open)return
+  if(!open||document.querySelector('dialog[open]'))return
   if(e.metaKey&&e.key.toLowerCase()==='w'){e.preventDefault();e.stopImmediatePropagation();close();return}
   if(e.key==='Escape'){e.preventDefault();close()}
  }
@@ -84,6 +85,7 @@
    <label for="export-workflow">Workflow to export</label>
    <div class="library-row"><select id="export-workflow" bind:value={exportID} onchange={()=>exportedPath=''}><option value="">Select a workflow</option>{#each entries.filter(e=>e.kind==='workflow'&&e.status==='ready') as item}<option value={item.id}>{item.id} · {item.version}</option>{/each}</select>
    <button class="folder" disabled={busy||!exportID} onclick={exportWorkflow}>Export .flows…</button></div>
+   <PackageImport onimport={refreshLibrary}/>
    {#if exportedPath}<p role="status" class="hint">Saved to {exportedPath}</p>{/if}
    {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{/if}</li>{/each}</ul>{/if}</section>
   {/if}

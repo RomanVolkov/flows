@@ -192,7 +192,7 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 				}
 			}
 		}
-		resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt})
+		resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{HostSetsNodeEnv: true, Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt})
 		if err != nil {
 			return LaunchIntent{}, err
 		}
@@ -547,7 +547,7 @@ func (m *RunManager) ResumeSession(ctx context.Context, nodeID string) (CreateRu
 		return CreateRunResponse{}, fmt.Errorf("could not find a %s conversation ID in the previous session screen", previous.Harness)
 	}
 	resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{
-		Profile: previous.Profile, WorkDir: previous.WorkDir, ConversationID: conversationID, Resume: true,
+		HostSetsNodeEnv: true, Profile: previous.Profile, WorkDir: previous.WorkDir, ConversationID: conversationID, Resume: true,
 	})
 	if err != nil {
 		return CreateRunResponse{}, err

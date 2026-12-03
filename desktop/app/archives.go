@@ -18,6 +18,12 @@ func (a *App) archiveRequest(action, payload string) (string, error) {
 	filters := []runtime.FileFilter{{DisplayName: "Flows workflow archive", Pattern: "*.flows"}}
 	var result any
 	switch action {
+	case "choosePackageFolder":
+		path, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Choose workflow or tool folder"})
+		if err != nil {
+			return "", err
+		}
+		result = path
 	case "chooseArchive":
 		path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Import workflow archive", Filters: filters})
 		if err != nil {

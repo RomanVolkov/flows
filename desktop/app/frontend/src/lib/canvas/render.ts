@@ -64,10 +64,15 @@ export function draw(ctx: CanvasRenderingContext2D, l: Layout, g: Graph, v: View
     const q = toScreen(v, e.x2, e.y2)
     ctx.beginPath()
     ctx.moveTo(p.x, p.y)
+    let last = p
+    for (const bend of e.bends) {
+      last = toScreen(v, bend.x, bend.y)
+      ctx.lineTo(last.x, last.y)
+    }
     ctx.lineTo(q.x, q.y)
     ctx.stroke()
-    const ang = Math.atan2(q.y - p.y, q.x - p.x)
-    const s = 7 * v.scale
+    const ang = Math.atan2(q.y - last.y, q.x - last.x)
+    const s = Math.min(7 * v.scale, Math.hypot(q.x - last.x, q.y - last.y))
     ctx.beginPath()
     ctx.moveTo(q.x, q.y)
     ctx.lineTo(q.x - s * Math.cos(ang - 0.4), q.y - s * Math.sin(ang - 0.4))
