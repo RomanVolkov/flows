@@ -46,6 +46,11 @@ jobs:
       - run: make desktop-check integration package
       - name: Verify bundled first-install behavior
         run: sh build/release_test.sh
+      - name: Sign release app and Keychain-reading daemon
+        env:
+          FLOWS_SIGNING_P12_BASE64: ${{ secrets.FLOWS_SIGNING_P12_BASE64 }}
+          FLOWS_SIGNING_P12_PASSWORD: ${{ secrets.FLOWS_SIGNING_P12_PASSWORD }}
+        run: bash packaging/macos/sign-release.sh build/dist/Flows.app
       - run: sh packaging/macos/package.sh
       - name: Exercise the user-domain installer
         run: |
