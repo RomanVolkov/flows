@@ -39,7 +39,7 @@ func (a *App) archiveRequest(action, payload string) (string, error) {
 		if err := reg.RegisterBuiltins(); err != nil {
 			return "", err
 		}
-		opts := exchange.ExportOptions{Catalog: reg, WorkflowDirs: map[string]string{}, ToolDirs: map[string]string{}, SDKDir: filepath.Join(a.home.Spec(), "v1", "sdk", "go")}
+		opts := exchange.ExportOptions{Catalog: reg, WorkflowDirs: map[string]string{}, ToolDirs: map[string]string{}, SDKDir: a.home.SDKPath()}
 		for _, entry := range idx.Entries {
 			if entry.Kind == library.KindWorkflow {
 				opts.WorkflowDirs[entry.ID] = entry.Path

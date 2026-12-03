@@ -32,6 +32,18 @@ func run() int {
 	if len(args) == 3 && args[0] == "bridge" && args[1] == "result" {
 		return runWorkflowResult(args[2])
 	}
+	if len(args) > 0 && args[0] == "import" {
+		return runImport(args[1:])
+	}
+	if len(args) == 2 && args[0] == "sdk" && args[1] == "path" {
+		home, err := paths.Resolve()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Fprintln(os.Stdout, home.SDKPath())
+		return 0
+	}
 	if len(args) >= 2 && args[0] == "validate" {
 		return runValidate(args[1:])
 	}
@@ -59,7 +71,7 @@ func run() int {
 			}
 			return 0
 		case "--help", "-h":
-			fmt.Fprintln(os.Stdout, "Usage: flows {version|status|shutdown|validate DIRECTORY [--json] [--check-dependencies] [--summary]|workflow list|run ID --inputs-json JSON|catalog list|describe ID|spec show TOPIC}")
+			fmt.Fprintln(os.Stdout, "Usage: flows {version|status|shutdown|sdk path|import PATH [--json]|validate DIRECTORY [--json] [--check-dependencies] [--summary]|workflow list|run ID --inputs-json JSON|catalog list|describe ID|spec show TOPIC}")
 			return 0
 		}
 	}

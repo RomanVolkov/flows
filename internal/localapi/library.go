@@ -49,7 +49,7 @@ func handleLibrary(w http.ResponseWriter, r *http.Request, home paths.Home, work
 			return
 		}
 		report := library.Validate(home, req.Directory)
-		importable := canImportPackage(report)
+		importable := report.Importable()
 		if req.CheckDependencies && report.Valid {
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			defer cancel()
@@ -68,7 +68,7 @@ func handleLibrary(w http.ResponseWriter, r *http.Request, home paths.Home, work
 			writeError(w, http.StatusBadRequest, "invalid_body", "invalid import request")
 			return
 		}
-		if report := library.Validate(home, req.Directory); !canImportPackage(report) {
+		if report := library.Validate(home, req.Directory); !report.Importable() {
 			writeJSON(w, http.StatusUnprocessableEntity, report)
 			return
 		}
@@ -82,20 +82,4 @@ func handleLibrary(w http.ResponseWriter, r *http.Request, home paths.Home, work
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "unknown library endpoint")
 	}
-}
-
-// An unresolved dependency can be prepared after the package is imported.
-func canImportPackage(report library.ValidationReport) bool {
-	if report.Valid {
-		return true
-	}
-	if report.Kind != library.KindWorkflow || len(report.Diagnostics) == 0 {
-		return false
-	}
-	for _, diagnostic := range report.Diagnostics {
-		if diagnostic.Code != "unknown_operation" && diagnostic.Code != "unknown_workflow" {
-			return false
-		}
-	}
-	return true
 }

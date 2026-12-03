@@ -79,8 +79,11 @@ func (h Home) Environment() map[string]string {
 
 func (h Home) Workflows() string { return filepath.Join(h.Config, "workflows") }
 func (h Home) Tools() string     { return filepath.Join(h.Config, "tools") }
-func (h Home) Spec() string      { return filepath.Join(h.Config, "spec") }
-func (h Home) Settings() string  { return filepath.Join(h.Config, "settings.yaml") }
+
+// SDKPath returns the installed Go SDK module directory for this Flows home.
+func (h Home) SDKPath() string  { return filepath.Join(h.Spec(), "v1", "sdk", "go") }
+func (h Home) Spec() string     { return filepath.Join(h.Config, "spec") }
+func (h Home) Settings() string { return filepath.Join(h.Config, "settings.yaml") }
 
 func (h Home) Artifacts() string { return filepath.Join(h.State, "artifacts") }
 

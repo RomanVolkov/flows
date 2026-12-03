@@ -56,6 +56,9 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	if err := envvars.Load(filepath.Join(home.State, "environment-vars.json")); err != nil {
 		return fmt.Errorf("load stored environment variables: %w", err)
 	}
+	if err := os.Setenv("FLOWS_SDK_PATH", home.SDKPath()); err != nil {
+		return fmt.Errorf("set SDK path: %w", err)
+	}
 
 	state, err := store.Open(ctx, filepath.Join(home.State, "flows.db"))
 	if err != nil {

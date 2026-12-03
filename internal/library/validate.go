@@ -143,3 +143,19 @@ func invalid(report ValidationReport, code, message string) ValidationReport {
 	}}
 	return report
 }
+
+// An unresolved dependency can be prepared after the package is imported.
+func (report ValidationReport) Importable() bool {
+	if report.Valid {
+		return true
+	}
+	if report.Kind != KindWorkflow || len(report.Diagnostics) == 0 {
+		return false
+	}
+	for _, diagnostic := range report.Diagnostics {
+		if diagnostic.Code != "unknown_operation" && diagnostic.Code != "unknown_workflow" {
+			return false
+		}
+	}
+	return true
+}

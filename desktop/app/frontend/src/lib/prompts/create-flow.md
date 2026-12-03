@@ -37,4 +37,4 @@ After writing or changing the package, **run** `flows validate "<package-directo
 
 When a harness needs to start an installed workflow, use `flows workflow list` to discover available workflows and `flows workflow run <id> --inputs-json '<object>'` to launch it. This CLI automatically attaches the workflow run beneath the current harness node; do not call the workflow launch API directly.
 
-Report each package's path, kind, ID and observed validation result. Report static validation, dependency checks, and any execution checks separately. Name dependencies that still need input or credentials. Offer Settings → General → Workflows and tools → Import… only after successful validation. Ask before importing or overwriting a package.
+Report each package's path, kind, ID and observed validation result. Report static validation, dependency checks, and any execution checks separately. Name dependencies that still need input or credentials. Offer `flows import "<package-directory-or-.flows-file>"` or Settings → General → Workflows and tools → Import… only after successful validation. Ask before importing or overwriting a package.

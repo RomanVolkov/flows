@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,6 +135,7 @@ func BuildTool(ctx context.Context, home paths.Home, toolID, version, sourceDir,
 
 	cmd := exec.CommandContext(ctx, goPath, args...)
 	cmd.Dir = sourceDir
+	cmd.Env = append(cmd.Environ(), "FLOWS_SDK_PATH="+home.SDKPath())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return BuildReceipt{}, &CompileError{Diagnostics: string(out), Err: err}
 	}
@@ -275,7 +277,7 @@ func prepareStageModfile(sourceDir, stageDir string, home paths.Home) (string, e
 			return "", nil
 		}
 	}
-	sdkDir, err := filepath.Abs(filepath.Join(home.Spec(), "v1", "sdk", "go"))
+	sdkDir, err := filepath.Abs(home.SDKPath())
 	if err != nil {
 		return "", err
 	}
@@ -317,7 +319,7 @@ func extractReplaceTarget(modContent, modPath string) (string, bool) {
 }
 
 func rewriteSDKReplace(modContent, modPath, localSDKDir string) string {
-	replacement := fmt.Sprintf("replace %s => %s", modPath, filepath.ToSlash(localSDKDir))
+	replacement := fmt.Sprintf("replace %s => %s", modPath, strconv.Quote(filepath.ToSlash(localSDKDir)))
 	lines := strings.Split(modContent, "\n")
 	replaced := false
 	for i, line := range lines {
