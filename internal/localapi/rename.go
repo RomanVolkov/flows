@@ -37,11 +37,19 @@ func (m *RunManager) AutoRenameNode(ctx context.Context, nodeID string) (store.N
 		return store.Node{}, err
 	}
 	prompt := "Choose a concise, descriptive title for this coding session based on its recent terminal output. Return only the title, on one line, with no quotes or explanation. Keep it under 60 characters. Do not use tools or modify files.\n\nRecent terminal output:\n" + frame
+	name, err := generateTitle(ctx, intent, prompt)
+	if err != nil {
+		return store.Node{}, err
+	}
+	return m.store.RenameNode(ctx, nodeID, name)
+}
+
+func generateTitle(ctx context.Context, intent LaunchIntent, prompt string) (string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, renameTimeout)
 	defer cancel()
 	args, err := renameArgs(intent.Harness, intent.Profile.Model, prompt)
 	if err != nil {
-		return store.Node{}, err
+		return "", err
 	}
 	cmd := exec.CommandContext(callCtx, intent.Command, args...)
 	cmd.Dir = intent.WorkDir
@@ -51,22 +59,22 @@ func (m *RunManager) AutoRenameNode(ctx context.Context, nodeID string) (store.N
 	output, err := cmd.Output()
 	if err != nil {
 		if callCtx.Err() != nil {
-			return store.Node{}, fmt.Errorf("title generation timed out after %s", renameTimeout)
+			return "", fmt.Errorf("title generation timed out after %s", renameTimeout)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			message := strings.TrimSpace(string(exitErr.Stderr))
 			if message != "" {
-				return store.Node{}, fmt.Errorf("%s title generation failed: %s", intent.Harness, shortOutput(message, 300))
+				return "", fmt.Errorf("%s title generation failed: %s", intent.Harness, shortOutput(message, 300))
 			}
 		}
-		return store.Node{}, fmt.Errorf("%s title generation failed: %w", intent.Harness, err)
+		return "", fmt.Errorf("%s title generation failed: %w", intent.Harness, err)
 	}
 	name, err := titleFromOutput(string(output))
 	if err != nil {
-		return store.Node{}, err
+		return "", err
 	}
-	return m.store.RenameNode(ctx, nodeID, name)
+	return name, nil
 }
 
 func handleNodeAutoRename(w http.ResponseWriter, r *http.Request, runs *RunManager, nodeID string) {

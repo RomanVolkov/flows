@@ -84,20 +84,52 @@
     })
   }
 
-  function fitSize() {
-    if (mode === 'native') {
-      if (terminalId && api.SetNativeTerminalBounds) {
-        const b = nativeBounds()
-        api.SetNativeTerminalBounds(terminalId, b.x, b.y, b.width, b.height).catch(() => {})
+  let fitFrame = 0
+  let fitting = false
+  let fitAgain = false
+  let disposed = false
+
+  function scheduleFit() {
+    if (disposed || fitFrame) return
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0
+      void fitSize()
+    })
+  }
+
+  async function fitSize() {
+    if (fitting) {
+      fitAgain = true
+      return
+    }
+    fitting = true
+    try {
+      await applySize()
+    } finally {
+      fitting = false
+      if (fitAgain) {
+        fitAgain = false
+        scheduleFit()
       }
+    }
+  }
+
+  async function applySize() {
+    if (mode === 'native') {
+      const b = nativeBounds()
+      await api.SetNativeTerminalBounds?.(terminalId, b.x, b.y, b.width, b.height).catch(() => {})
       return
     }
     if (!metrics) return
     const b = boxBounds()
     const { cols, rows } = gridSize(metrics, b.width, b.height)
     if (owner && terminalId && (cols !== sent.cols || rows !== sent.rows)) {
-      sent = { cols, rows }
-      api.ResizeTerminal(terminalId, cols, rows).catch((e: unknown) => (status = String(e)))
+      try {
+        await api.ResizeTerminal(terminalId, cols, rows)
+        sent = { cols, rows }
+      } catch (e) {
+        status = String(e)
+      }
     }
   }
 
@@ -134,13 +166,14 @@
         }
         terminalId = id
         mode = 'native'
+        scheduleFit()
         unsubscribe = window.runtime.EventsOn(`flows:terminal-native:${terminalId}`, (evt: NativeEvent) => {
           if (stopped) return
           switch (evt.type) {
             case 'ready':
               nativeScrolled = evt.scrolled ?? 0
               if (status === 'connecting…') status = ''
-              fitSize()
+              scheduleFit()
               break
             case 'input_owner':
               nativeOwner = owner = !!evt.is_owner
@@ -187,7 +220,7 @@
           } else if (frame.kind === 5) {
             owner = JSON.parse(frame.data).owner_id === terminalId
             status = owner ? '' : `Viewing · input owned by another terminal · ${agent}`
-            if (owner) fitSize()
+            if (owner) scheduleFit()
           } else if (frame.kind === 6) {
             onclose()
           }
@@ -206,15 +239,17 @@
     }
 
     void connect()
-    const ro = new ResizeObserver(fitSize)
+    const ro = new ResizeObserver(scheduleFit)
     ro.observe(box)
-    window.addEventListener('resize', fitSize)
+    window.addEventListener('resize', scheduleFit)
     input.focus()
     return () => {
       stopped = true
       unsubscribe?.()
+      disposed = true
+      cancelAnimationFrame(fitFrame)
       ro.disconnect()
-      window.removeEventListener('resize', fitSize)
+      window.removeEventListener('resize', scheduleFit)
       if (terminalId) api.Detach(terminalId).catch(() => {})
     }
   })

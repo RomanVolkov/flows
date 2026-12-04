@@ -51,6 +51,7 @@ type HarnessSettings struct {
 
 // Settings is the persisted settings.yaml schema.
 type Settings struct {
+	AutoRename       bool                             `yaml:"auto_rename" json:"auto_rename"`
 	Version          int                              `yaml:"version" json:"version"`
 	Revision         int64                            `yaml:"revision" json:"revision"`
 	DefaultHarness   harness.Kind                     `yaml:"default_harness" json:"default_harness"`
@@ -66,6 +67,7 @@ type Settings struct {
 // DefaultSettings returns the bundled default settings.
 func DefaultSettings() Settings {
 	return Settings{
+		AutoRename:     true,
 		Version:        SettingsVersion,
 		Revision:       0,
 		DefaultHarness: harness.KindClaude,

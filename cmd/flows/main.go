@@ -25,6 +25,10 @@ func main() {
 
 func run() int {
 	args := os.Args[1:]
+	if len(args) >= 3 && args[0] == "bridge" && args[1] == "naming-reply" {
+		recordNamingReply(args[2], args[3:])
+		return 0
+	}
 	if len(args) == 2 && args[0] == "usage" && args[1] == "agy-link" {
 		recordAgyUsageLink()
 		return 0

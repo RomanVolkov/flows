@@ -307,6 +307,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     if (display) ghostty_surface_set_display_id(self.surface, display.unsignedIntValue);
     ghostty_surface_set_content_scale(self.surface, scale, scale);
     ghostty_surface_set_size(self.surface, (uint32_t)pixels.width, (uint32_t)pixels.height);
+    ghostty_surface_refresh(self.surface);
 }
 
 - (BOOL)setupControlSocket {

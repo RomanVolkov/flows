@@ -48,19 +48,20 @@ type CreateRunResponse struct {
 // LaunchIntent is persisted atomically with root/attempt creation so retries
 // and daemon restarts converge on one root, one attempt, and one host.
 type LaunchIntent struct {
-	RequestID  string          `json:"request_id"`
-	RunID      string          `json:"run_id"`
-	NodeID     string          `json:"node_id"`
-	AttemptID  string          `json:"attempt_id"`
-	SessionID  string          `json:"session_id"`
-	Harness    harness.Kind    `json:"harness"`
-	Prompt     string          `json:"prompt,omitempty"`
-	WorkDir    string          `json:"work_dir,omitempty"`
-	Profile    harness.Profile `json:"profile,omitempty"`
-	Command    string          `json:"command"`
-	Args       []string        `json:"args,omitempty"`
-	SocketPath string          `json:"socket_path"`
-	State      string          `json:"state"` // "committed" | "started"
+	ManualHarness bool            `json:"manual_harness,omitempty"`
+	RequestID     string          `json:"request_id"`
+	RunID         string          `json:"run_id"`
+	NodeID        string          `json:"node_id"`
+	AttemptID     string          `json:"attempt_id"`
+	SessionID     string          `json:"session_id"`
+	Harness       harness.Kind    `json:"harness"`
+	Prompt        string          `json:"prompt,omitempty"`
+	WorkDir       string          `json:"work_dir,omitempty"`
+	Profile       harness.Profile `json:"profile,omitempty"`
+	Command       string          `json:"command"`
+	Args          []string        `json:"args,omitempty"`
+	SocketPath    string          `json:"socket_path"`
+	State         string          `json:"state"` // "committed" | "started"
 }
 
 // RunManager coordinates idempotent run commits, per-attempt startup locks,
@@ -227,19 +228,20 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 	sock := filepath.Join(m.home.Runtime, "h-"+sessID+".sock")
 
 	intent := LaunchIntent{
-		RequestID:  req.RequestID,
-		RunID:      runID,
-		NodeID:     node.ID,
-		AttemptID:  att.ID,
-		SessionID:  sessID,
-		Harness:    req.Harness,
-		Prompt:     req.Prompt,
-		WorkDir:    req.WorkDir,
-		Profile:    req.Profile,
-		Command:    cmd,
-		Args:       append([]string(nil), req.Args...),
-		SocketPath: sock,
-		State:      "committed",
+		ManualHarness: req.Command == "",
+		RequestID:     req.RequestID,
+		RunID:         runID,
+		NodeID:        node.ID,
+		AttemptID:     att.ID,
+		SessionID:     sessID,
+		Harness:       req.Harness,
+		Prompt:        req.Prompt,
+		WorkDir:       req.WorkDir,
+		Profile:       req.Profile,
+		Command:       cmd,
+		Args:          append([]string(nil), req.Args...),
+		SocketPath:    sock,
+		State:         "committed",
 	}
 	if err := m.saveIntent(intent); err != nil {
 		return LaunchIntent{}, err
@@ -360,6 +362,9 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 	}
 
 	args := intent.Args
+	if intent.ManualHarness {
+		args = m.namingLaunch(intent, args)
+	}
 	var env []string
 	if intent.Harness == harness.KindAgy {
 		args, env = m.agyUsageLaunch(intent.AttemptID, args, env)
@@ -558,7 +563,8 @@ func (m *RunManager) ResumeSession(ctx context.Context, nodeID string) (CreateRu
 	}
 	sessionID := "sess-" + shortHex(8)
 	intent := LaunchIntent{
-		RequestID: "resume-" + attempt.ID, RunID: node.RunID, NodeID: node.ID,
+		ManualHarness: previous.ManualHarness,
+		RequestID:     "resume-" + attempt.ID, RunID: node.RunID, NodeID: node.ID,
 		AttemptID: attempt.ID, SessionID: sessionID, Harness: previous.Harness,
 		WorkDir: previous.WorkDir, Profile: previous.Profile, Command: resolved.Argv[0],
 		Args: append([]string(nil), resolved.Argv[1:]...), SocketPath: filepath.Join(m.home.Runtime, "h-"+sessionID+".sock"), State: "committed",

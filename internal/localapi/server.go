@@ -82,6 +82,7 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	}
 	defer listener.Close()
 	go runs.WatchAdoptedHosts(ctx)
+	go runs.watchSessionNames(ctx)
 	libraryWorker := newLibraryReconciler(home)
 	go libraryWorker.run(ctx)
 	notifications, err := builtin.NewNotificationCenter(home.State)

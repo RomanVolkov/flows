@@ -187,6 +187,14 @@ func (s *Store) Node(ctx context.Context, id string) (Node, error) {
 }
 
 func (s *Store) RenameNode(ctx context.Context, id, name string) (Node, error) {
+	return s.renameNode(ctx, id, name, "", "")
+}
+
+func (s *Store) RenameDefaultSession(ctx context.Context, id, name, original, attempt string) (Node, error) {
+	return s.renameNode(ctx, id, name, original, attempt)
+}
+
+func (s *Store) renameNode(ctx context.Context, id, name, original, attempt string) (Node, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 80 {
 		return Node{}, errors.New("node name must contain 1 to 80 characters")
@@ -197,6 +205,9 @@ func (s *Store) RenameNode(ctx context.Context, id, name string) (Node, error) {
 		node, err = readNode(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if attempt != "" && (node.Name != original || node.AttemptID == nil || *node.AttemptID != attempt) {
+			return nil
 		}
 		node.Name = name
 		node.UpdatedAt = tx.now

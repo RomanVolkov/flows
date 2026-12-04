@@ -29,7 +29,11 @@ func SettingsHandler(home paths.Home) http.HandlerFunc {
 				}
 				writeJSON(w, http.StatusOK, s)
 			case http.MethodPatch:
-				var req patchSettingsRequest
+				req := patchSettingsRequest{}
+				req.Settings.AutoRename = true // Clients predating this preference omit it.
+				if current, err := config.LoadSettings(path); err == nil {
+					req.Settings.AutoRename = current.AutoRename
+				}
 				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes)).Decode(&req); err != nil {
 					writeError(w, http.StatusBadRequest, "invalid_body", "invalid settings JSON")
 					return
