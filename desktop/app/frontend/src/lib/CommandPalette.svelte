@@ -76,14 +76,14 @@
 <dialog bind:this={dialog} aria-label="Command palette" oncancel={e=>{e.preventDefault(); if(nested) back(); else onclose()}}>
   <div class="search">
     {#if nested}<button class="quiet" aria-label="Back to commands" onclick={back}>←</button>{:else}<span aria-hidden="true">⌘</span>{/if}
-    <input bind:this={input} role="combobox" aria-label={nested ? 'Find a harness' : 'Search commands and workflows'}
+    <input bind:this={input} role="combobox" aria-label={nested ? 'Find an agent' : 'Search commands and workflows'}
       aria-controls="palette-results" aria-expanded="true" aria-autocomplete="list"
       aria-activedescendant={active ? 'palette-option-' + index : undefined}
-      placeholder={nested ? 'Find a live harness…' : 'Search commands and workflows…'}
+      placeholder={nested ? 'Find a running agent…' : 'Search commands and workflows…'}
       bind:value={query} oninput={()=>highlighted=''} onkeydown={keyboard} autocomplete="off" spellcheck="false"/>
   </div>
-  {#if nested && !harnesses.length}<p role="status">No live harnesses.</p>{/if}
-  <div role="listbox" aria-label={nested ? 'Harness results' : 'Command results'} id="palette-results">
+  {#if nested && !harnesses.length}<p role="status">No agents running.</p>{/if}
+  <div role="listbox" aria-label={nested ? 'Agent results' : 'Command results'} id="palette-results">
     {#each rows as row, i (keyOf(row))}
       <button role="option" aria-selected={row===active} id={'palette-option-'+i} tabindex="-1"
         onmousedown={e=>e.preventDefault()} onclick={()=>choose(row)}>
@@ -101,12 +101,12 @@
   dialog::backdrop { background:color-mix(in srgb,var(--bg-solid) 52%,transparent); backdrop-filter:blur(4px); }
   .search { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border); }
   .search span { color:var(--accent); font:20px var(--mono); }
-  .search input { flex:1; min-width:0; border:0; background:transparent; color:var(--text); font-size:16px; outline:none; }
+  .search input { flex:1; min-width:0; border:0; background:transparent; color:var(--text); font-size:14pt; outline:none; }
   [role=listbox] { max-height:48vh; overflow:auto; padding:6px; }
-  [role=option] { width:100%; min-height:38px; height:auto; padding:7px 10px; display:flex; align-items:center; justify-content:space-between; gap:14px; background:transparent; border:1px solid transparent; text-align:left; }
+  [role=option] { font-size:11pt; width:100%; min-height:38px; height:auto; padding:7px 10px; display:flex; align-items:center; justify-content:space-between; gap:14px; background:transparent; border:1px solid transparent; text-align:left; }
   [role=option][aria-selected=true] { border-color:var(--border); background:var(--surface); color:var(--accent); }
   strong, small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  small { font:11px var(--mono); color:var(--text-2); }
-  p, footer { padding:8px 16px; margin:0; color:var(--text-2); font:12px var(--mono); }
+  small { font:10.25pt var(--mono); color:var(--text-2); }
+  p, footer { padding:8px 16px; margin:0; color:var(--text-2); font:11pt var(--mono); }
   footer { display:flex; gap:16px; border-top:1px solid var(--border-subtle); }
 </style>

@@ -9,7 +9,7 @@ export type Entry = { title: string; detail: string } & (
 export const actions: Entry[] = [
   { kind: 'new', title: 'New session', detail: '⌘N' },
   { kind: 'settings', title: 'Settings', detail: '⌘.' },
-  { kind: 'find', title: 'Find a harness…', detail: 'Search live terminals' },
+  { kind: 'find', title: 'Find an agent…', detail: 'Search live terminals' },
 ]
 
 export function keyOf(entry: Entry) {
@@ -42,7 +42,7 @@ export function liveHarnesses(workspace: Workspace, sessions: LiveSession[]): En
       seen.add(parent.id)
       parent = nodes.get(parent.parent_id ?? '')
     }
-    const agent = host.command.split('/').pop() || 'Harness'
+    const agent = host.command.split('/').pop() || 'Agent'
     entries.push({kind:'harness', id, attempt:attempt.id, agent, title:node.name || id,
       detail:[agent, attempt.status.replaceAll('_',' '), parent?.kind === 'workflow' && parent.name].filter(Boolean).join(' · ')})
   }

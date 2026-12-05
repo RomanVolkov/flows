@@ -7,7 +7,7 @@
       shortcuts: [
         ['?', 'Show keyboard shortcuts'],
         ['⌘ N', 'New session'],
-        ['⌘ K', 'Search commands, workflows, and live harnesses'],
+        ['⌘ K', 'Search commands, workflows, and running agents'],
         ['⌘ .', 'Open settings'],
         ['⌘ ↵', 'Open selected session terminal'],
       ],

@@ -69,16 +69,15 @@
 {#if open}<button class="scrim" aria-label="Close settings" onclick={close}></button><div class="pop" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1">
  <header class="modal-head"><div><h2>Settings</h2><p>Configure Flows for this machine. <span class="app-version">Version {appVersion||'dev'}</span></p></div><button class="close" aria-label="Close settings" onclick={close}>×</button></header>
  <div class="modal-body"><nav class="sections" aria-label="Settings sections">
-  <button class:active={section==='general'} onclick={()=>section='general'}><strong>General</strong><small>Harness, terminal, library</small></button>
-  <button class:active={section==='environment'} onclick={()=>section='environment'}><strong>Environment</strong><small>Variables for harnesses and tools</small></button>
+  <button class:active={section==='general'} onclick={()=>section='general'}><strong>General</strong><small>Agents, terminal, library</small></button>
+  <button class:active={section==='environment'} onclick={()=>section='environment'}><strong>Environment</strong><small>Variables for agents and tools</small></button>
   <button class:active={section==='schedules'} onclick={()=>section='schedules'}><strong>Scheduled workflows</strong><small>Recurring runs and inputs</small></button>
  </nav><main class="settings-content">
  {#if section==='general'}
-  <section><button onclick={onwelcome}>Show welcome guide again</button></section>
   {#if value}
-   <section><h3>Harnesses</h3><p class="hint">Harnesses run without per-action approval and can change files and execute commands. Available harnesses are detected from this machine.</p>
-   {#if available.length}<div class="tabs">{#each available as item}<button class:on={item.id===value.default_harness} disabled={busy} title={item.version} onclick={()=>selectHarness(item.id)}>{item.id}</button>{/each}</div>{:else}<p class="hint">No supported harnesses were found.</p>{/if}</section>
-   <section><h3>Session names</h3><div class="notification-options"><label><input type="checkbox" bind:checked={value.auto_rename} disabled={busy} onchange={savePreferences}/> Automatically name manually created harnesses</label></div><p class="hint">Name the session after the second reply, or 15 minutes after the first reply.</p></section>
+   <section><h3>Agents</h3><p class="hint">Agents run without per-action approval and can change files and execute commands. Flows detects the agents installed on this machine.</p>
+   {#if available.length}<div class="tabs">{#each available as item}<button class:on={item.id===value.default_harness} disabled={busy} title={item.version} onclick={()=>selectHarness(item.id)}>{item.id}</button>{/each}</div>{:else}<p class="hint">No supported agents were found.</p>{/if}</section>
+   <section><h3>Session names</h3><div class="notification-options"><label><input type="checkbox" bind:checked={value.auto_rename} disabled={busy} onchange={savePreferences}/> Automatically name manually created agent sessions</label></div><p class="hint">Name the session after the second reply, or 15 minutes after the first reply.</p></section>
    <section><h3>Terminal</h3><label class="opacity">Background opacity <span class="mono">{Math.round(value.terminal.opacity*100)}%</span><input type="range" min="0.45" max="1" step="0.05" bind:value={value.terminal.opacity} disabled={busy} oninput={previewOpacity} onchange={saveOpacity}/></label></section>
    <section><h3>Notifications</h3><p class="hint">Show workflow notifications as macOS notifications from Flows.</p><div class="notification-options"><label><input type="checkbox" bind:checked={value.notifications.enabled} disabled={busy} onchange={savePreferences}/> Enable notifications</label><label><input type="checkbox" bind:checked={value.notifications.desktop_alerts} disabled={busy||!value.notifications.enabled} onchange={savePreferences}/> Desktop alerts</label><label><input type="checkbox" bind:checked={value.notifications.sound} disabled={busy||!value.notifications.enabled||!value.notifications.desktop_alerts} onchange={savePreferences}/> Play sound</label></div></section>
    <section><h3>Workflows and tools</h3><p class="hint">Changes in these folders are picked up without restarting Flows.</p>
@@ -91,8 +90,9 @@
    {#if exportedPath}<p role="status" class="hint">Saved to {exportedPath}</p>{/if}
    {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{/if}</li>{/each}</ul>{/if}</section>
   {/if}
+  <section><button onclick={onwelcome}>Show welcome guide again</button></section>
  {:else if section==='environment'}
-  <section><h3>Flows environment</h3><p class="hint">Values are stored in your macOS login Keychain and passed to harnesses and workflow tools launched by Flows. Changes apply to new runs.</p>
+  <section><h3>Flows environment</h3><p class="hint">Values are stored in your macOS login Keychain and passed to agents and workflow tools launched by Flows. Changes apply to new runs.</p>
    {#if environmentNames.length}<div class="env-list" aria-label="Stored environment variables">{#each environmentNames as name (name)}<div class="env-item"><span class="mono">{name}</span><span class="env-secret" aria-label="Stored value">••••••••</span><button class="folder" disabled={busy} onclick={()=>removeEnvironment(name)}>Remove</button></div>{/each}</div>{:else}<p class="hint">No stored environment variables.</p>{/if}
    <div class="env-form"><label>Variable name<input class="mono" bind:value={environmentName} placeholder="ENVIRONMENT_VARIABLE" autocomplete="off" spellcheck="false"/></label><label>Value<input type="password" bind:value={environmentValue} placeholder="Secret value" autocomplete="new-password"/></label><button class="schedule-add" disabled={busy||!environmentName.trim()||!environmentValue} onclick={saveEnvironment}>Save variable</button></div>
   </section>
