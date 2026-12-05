@@ -4,7 +4,7 @@
  import PackageImport from './PackageImport.svelte'
  import WorkflowInputs from './WorkflowInputs.svelte'
  import {coerceWorkflowInputs} from './workflow'
- let {open=$bindable(false)}=$props()
+ let {open=$bindable(false),onwelcome}:{open?:boolean;onwelcome:()=>void}=$props()
  let value=$state<any>(), available=$state<{id:string;version:string}[]>([])
  let appVersion=$state('')
  let entries=$state<LibraryEntry[]>([])
@@ -74,6 +74,7 @@
   <button class:active={section==='schedules'} onclick={()=>section='schedules'}><strong>Scheduled workflows</strong><small>Recurring runs and inputs</small></button>
  </nav><main class="settings-content">
  {#if section==='general'}
+  <section><button onclick={onwelcome}>Show welcome guide again</button></section>
   {#if value}
    <section><h3>Harnesses</h3><p class="hint">Harnesses run without per-action approval and can change files and execute commands. Available harnesses are detected from this machine.</p>
    {#if available.length}<div class="tabs">{#each available as item}<button class:on={item.id===value.default_harness} disabled={busy} title={item.version} onclick={()=>selectHarness(item.id)}>{item.id}</button>{/each}</div>{:else}<p class="hint">No supported harnesses were found.</p>{/if}</section>

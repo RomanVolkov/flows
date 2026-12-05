@@ -8,6 +8,7 @@
  import NewSession from './lib/NewSession.svelte'
  import Spend from './lib/Spend.svelte'
  import Settings from './lib/Settings.svelte'
+ import Welcome from './lib/Welcome.svelte'
  import Shortcuts from './lib/Shortcuts.svelte'
  import Terminal from './lib/terminal/Terminal.svelte'
  import {request,graphOf,type Workspace,type LiveSession} from './lib/workspace'
@@ -17,6 +18,16 @@
  let graph=$derived(graphOf(snapshot,sessions)), selection=$state<string[]>([])
  let selected=$derived(selection.length===1?selection[0]:undefined)
  let term=$state<{id:string;title:string;agent:string;history?:boolean}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
+ const welcomeSeenKey = 'flows.welcome.seen'
+ let welcomeOpen = $state(false)
+ onMount(() => {
+   try { welcomeOpen = !localStorage.getItem(welcomeSeenKey) }
+   catch { welcomeOpen = true }
+ })
+ function dismissWelcome() {
+   welcomeOpen = false
+   try { localStorage.setItem(welcomeSeenKey, '1') } catch {}
+ }
  let attention = $state(new Set<string>())
  function receive(state: {workspace:Workspace;sessions:LiveSession[]}) {
    const previous = new Map((snapshot.nodes ?? []).map(n => [n.id,n.status]))
@@ -98,11 +109,12 @@
 </script>
 <svelte:window onkeydowncapture={shortcut}/>
 <div class="app">{#if error}<div class="banner">The daemon does not answer: {error}. Retrying…</div>{/if}
-<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
+<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen} onwelcome={()=>{settingsOpen=false;welcomeOpen=true}}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
 <div class="main"><div class="canvas"><Canvas {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
 {#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} oninspect={inspect} onremove={id=>askRemove([id])} onselect={id=>selection=[id]} onchooseworkflow={()=>creating=true}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>
 {#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} history={term.history??false} onclose={closeTerminal}/>{/key}{/if}
+{#if welcomeOpen}<Welcome onclose={dismissWelcome} onstart={()=>{dismissWelcome();creating=true}}/>{/if}
 {#if creating}<NewSession started={(id:string)=>{selection=[id];creating=false}} close={()=>creating=false}/>{/if}
 {#if shortcutsOpen}<Shortcuts onclose={()=>shortcutsOpen=false}/>{/if}
 {#if removing}<div class="overlay" role="dialog" aria-label="Remove" tabindex="-1" onkeydown={e=>{if(e.key==='Escape'&&!removeBusy){e.preventDefault();removing=undefined}}}><form class="confirm" onsubmit={e=>{e.preventDefault();removeNodes()}}>

@@ -131,14 +131,16 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
   Object.assign(window, { go: { main: { App: app } } })
 }
 
-export const test = base.extend<{ launch: (snapshot?: Snapshot, options?: { native?: boolean }) => Promise<void> }>({
+export const test = base.extend<{ launch: (snapshot?: Snapshot, options?: { native?: boolean; firstLaunch?: boolean }) => Promise<void> }>({
   launch: async ({ page }, use) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await use(async (snapshot = empty, options = {}) => {
       await page.addInitScript(installBridge, { initial: snapshot, native: options.native ?? false })
+      if (!options.firstLaunch) await page.addInitScript(() => localStorage.setItem('flows.welcome.seen', '1'))
       await page.goto('/')
-      await expect(page.getByRole('button', { name: /New session/ })).toBeVisible()
+      if (options.firstLaunch) await expect(page.getByRole('dialog', { name: 'Welcome to Flows' })).toBeVisible()
+      else await expect(page.getByRole('button', { name: /New session/ })).toBeVisible()
     })
     expect(errors, 'Uncaught frontend errors').toEqual([])
   },
