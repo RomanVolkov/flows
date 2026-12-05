@@ -691,3 +691,55 @@ test('shows the welcome guide once and reopens it from Settings', async ({ page,
   await guide.getByRole('button', { name: 'Start a session' }).click()
   await expect(page.getByRole('dialog', { name: 'New session' })).toBeVisible()
 })
+
+test('command palette navigates two levels and restores workspace focus', async ({page,launch}) => {
+  await launch()
+  const trigger = page.getByRole('button',{name:'Settings',exact:true})
+  await trigger.focus()
+  await page.keyboard.press('Meta+k')
+  const palette = page.getByRole('dialog',{name:'Command palette'})
+  const input = palette.getByRole('combobox')
+  await expect(input).toBeFocused()
+  await input.fill('fnd')
+  await input.press('Enter')
+  await expect(input).toHaveValue('')
+  await expect(palette.getByText('No live harnesses.')).toBeVisible()
+  await expect(palette.getByRole('option',{name:/New session/})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(input).toHaveValue('fnd')
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press('Meta+k')
+  await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(page.getByRole('dialog',{name:'Settings'})).toBeVisible()
+  await page.keyboard.press('Meta+k')
+  await expect(palette).toHaveCount(0)
+})
+
+for (const state of ['available','changed','removed']) {
+  test('command palette opens the workflow form when the choice is '+state, async ({page,launch}) => {
+    await launch()
+    await page.keyboard.press('Meta+k')
+    await page.getByRole('combobox').fill('ext rev')
+    const row=page.getByRole('option',{name:/external-review/})
+    await expect(row).toBeVisible()
+    await page.evaluate(state=>{
+      const app=window.go.main.App, original=app.Request
+      app.Request=async(action,payload)=>{
+        const value=await original(action,payload)
+        if(action!=='workflows'||state==='available')return value
+        const result=JSON.parse(value)
+        if(state==='changed')result.workflows[0].digest='new'
+        else result.workflows=[]
+        return JSON.stringify(result)
+      }
+    },state)
+    await row.click()
+    const form=page.getByRole('dialog',{name:'New session'})
+    await expect(form.getByLabel('Scenario')).toHaveValue('workflow')
+    await expect(form.getByLabel('Workflow',{exact:true})).toHaveValue(state==='available'?'external-review':'')
+    if(state!=='available')await expect(form.getByRole('alert')).toBeVisible()
+    expect(await page.evaluate(()=>window.mockDesktop.calls.some(c=>c.action==='runWorkflow'))).toBe(false)
+  })
+}

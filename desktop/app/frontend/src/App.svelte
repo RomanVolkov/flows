@@ -1,10 +1,13 @@
 <script lang="ts">
- import {onMount} from 'svelte'
+ import {onMount, tick} from 'svelte'
  import {sessionsOf} from './lib/graph'
  import Canvas from './lib/canvas/Canvas.svelte'
  import {roots} from './lib/canvas/select'
  import Sidebar from './lib/Sidebar.svelte'
  import Selection from './lib/Selection.svelte'
+ import CommandPalette from './lib/CommandPalette.svelte'
+ import {liveHarnesses, type Entry} from './lib/palette'
+ import type {WorkflowChoice} from './lib/workflow'
  import NewSession from './lib/NewSession.svelte'
  import Spend from './lib/Spend.svelte'
  import Settings from './lib/Settings.svelte'
@@ -28,6 +31,28 @@
    welcomeOpen = false
    try { localStorage.setItem(welcomeSeenKey, '1') } catch {}
  }
+ let paletteOpen=$state(false)
+ let initialWorkflow=$state<WorkflowChoice>()
+ let harnesses=$derived(paletteOpen ? liveHarnesses(snapshot,sessions) : [])
+ let returnFocus:HTMLElement|null=null
+ function dismissPalette(){
+   paletteOpen=false
+   tick().then(()=>{if(returnFocus?.isConnected && returnFocus!==document.body)returnFocus.focus();else document.querySelector<HTMLCanvasElement>('.canvas canvas')?.focus()})
+ }
+ function chooseCommand(entry:Entry){
+   if(entry.kind==='harness'){
+     const current=harnesses.find(row=>row.kind==='harness' && row.id===entry.id && row.attempt===entry.attempt)
+     if(!current)return
+     selection=[entry.id]
+     term={id:entry.attempt,title:entry.title,agent:entry.agent}
+   }else if(entry.kind==='settings') settingsOpen=true
+   else if(entry.kind==='new'||entry.kind==='workflow'){
+     initialWorkflow=entry.kind==='workflow'?entry:undefined
+     creating=true
+   }
+   paletteOpen=false
+ }
+ function closeLauncher(){creating=false;initialWorkflow=undefined}
  let attention = $state(new Set<string>())
  function receive(state: {workspace:Workspace;sessions:LiveSession[]}) {
    const previous = new Map((snapshot.nodes ?? []).map(n => [n.id,n.status]))
@@ -95,6 +120,11 @@
      return
    }
    if (!e.metaKey || e.defaultPrevented || term || creating || removing || document.querySelector('[role="dialog"], dialog[open]')) return
+   if (e.key.toLowerCase()==='k' && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+     e.preventDefault()
+     if(!e.repeat){returnFocus=document.activeElement as HTMLElement;paletteOpen=true}
+     return
+   }
    if (e.key === '.') settingsOpen = true
    else if (e.key.toLowerCase() === 'n') creating = true
    else if (e.key.toLowerCase() === 'x') { e.preventDefault(); removeFinishedGraphs(); return }
@@ -115,7 +145,8 @@
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>
 {#if term}{#key term.id}<Terminal sessionId={term.id} title={term.title} agent={term.agent} history={term.history??false} onclose={closeTerminal}/>{/key}{/if}
 {#if welcomeOpen}<Welcome onclose={dismissWelcome} onstart={()=>{dismissWelcome();creating=true}}/>{/if}
-{#if creating}<NewSession started={(id:string)=>{selection=[id];creating=false}} close={()=>creating=false}/>{/if}
+{#if paletteOpen}<CommandPalette {harnesses} onchoose={chooseCommand} onclose={dismissPalette}/>{/if}
+{#if creating}<NewSession {initialWorkflow} started={(id:string)=>{selection=[id];closeLauncher()}} close={closeLauncher}/>{/if}
 {#if shortcutsOpen}<Shortcuts onclose={()=>shortcutsOpen=false}/>{/if}
 {#if removing}<div class="overlay" role="dialog" aria-label="Remove" tabindex="-1" onkeydown={e=>{if(e.key==='Escape'&&!removeBusy){e.preventDefault();removing=undefined}}}><form class="confirm" onsubmit={e=>{e.preventDefault();removeNodes()}}>
  <p>Remove <b>{removing.title}</b>{removing.under?` and ${removing.under} descendant${removing.under===1?'':'s'}`:''}?</p>
