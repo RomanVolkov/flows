@@ -1,4 +1,4 @@
-import type { WorkflowField } from './workspace'
+import type { WorkflowField, WorkflowSummary } from './workspace'
 
 export function workflowControl(field: WorkflowField): NonNullable<WorkflowField['control']> {
   if (field.control) return field.control
@@ -65,4 +65,12 @@ export function coerceWorkflowInputs(fields: WorkflowField[], values: Record<str
     }
   }
   return { inputs, errors }
+}
+
+export type WorkflowChoice = Pick<WorkflowSummary, 'id' | 'digest'>
+
+export function resolveWorkflowChoice(choice: WorkflowChoice, workflows: WorkflowChoice[], preparing: boolean) {
+  const found = workflows.find(w => w.id === choice.id)
+  if (found) return found.digest === choice.digest ? 'ready' : 'changed'
+  return preparing ? 'waiting' : 'missing'
 }

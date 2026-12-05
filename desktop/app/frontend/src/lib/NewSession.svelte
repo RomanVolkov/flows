@@ -2,9 +2,9 @@
  import {onMount} from 'svelte'
  import {request, type LibraryEntry, type LibrarySnapshot, type WorkflowSummary, type RunWorkflowRequest, type RunWorkflowResponse} from './workspace'
  import WorkflowInputs from './WorkflowInputs.svelte'
- import {coerceWorkflowInputs} from './workflow'
+ import {coerceWorkflowInputs, resolveWorkflowChoice, type WorkflowChoice} from './workflow'
  import authoringPrompt from './prompts/create-flow.md?raw'
- let {started,close}:{started:(id:string)=>void;close:()=>void}=$props()
+ let {started,close,initialWorkflow}:{initialWorkflow?:WorkflowChoice;started:(id:string)=>void;close:()=>void}=$props()
  let scenario=$state('session'), agent=$state('claude'), repo=$state(''), message=$state('')
  let authoringType=$state<'workflow'|'tool'>('workflow'), idea=$state('')
  let packages=$state<LibraryEntry[]>([]), basePath=$state(''), libraryError=$state('')
@@ -30,6 +30,7 @@
  let workflowErrors=$state<Record<string,string>>({})
  let workflowLoading=$state(false)
  let workflowTimer:ReturnType<typeof setTimeout>|undefined
+ let pendingChoice:WorkflowChoice|undefined
  let workflowFetch=0
  const selectedWorkflow=$derived(workflows.find(w=>w.id===workflowID))
  let harnessesLoading=$state(true)
@@ -55,12 +56,13 @@
 
  const id=crypto.randomUUID()
  function changeScenario(next:string){
-  scenario=next;error=''
+  pendingChoice=undefined;scenario=next;error=''
   if(next==='workflow')void loadWorkflows()
   else stopWorkflowRefresh()
  }
  function stopWorkflowRefresh(){workflowFetch++;clearTimeout(workflowTimer)}
  function selectWorkflow(id:string){
+  pendingChoice=undefined
   workflowID=id
   workflowErrors={}
   workflowInputs=Object.fromEntries((workflows.find(w=>w.id===id)?.form.fields??[])
@@ -75,7 +77,14 @@
    if(seq!==workflowFetch)return
    const previous=selectedWorkflow
    workflows=result.workflows
-   if(previous?.digest!==selectedWorkflow?.digest||(!selectedWorkflow&&!result.preparing))selectWorkflow('')
+   if(pendingChoice){
+    const state=resolveWorkflowChoice(pendingChoice,workflows,result.preparing)
+    if(state==='ready')selectWorkflow(pendingChoice.id)
+    else if(state!=='waiting'){
+     selectWorkflow('')
+     error=state==='changed'?'This workflow changed. Select it again to review its inputs.':'This workflow is no longer available.'
+    }
+   }else if(previous?.digest!==selectedWorkflow?.digest||(!selectedWorkflow&&!result.preparing))selectWorkflow('')
    if(result.preparing)workflowTimer=setTimeout(()=>void loadWorkflows(),400)
   }catch(e){if(seq===workflowFetch)error=String(e)}
   finally{if(seq===workflowFetch)workflowLoading=false}
@@ -86,6 +95,11 @@
   }
  }
  onMount(()=>{
+  if(initialWorkflow){
+   pendingChoice=initialWorkflow
+   scenario='workflow'
+   void loadWorkflows()
+  }
   let active=true, preferred='claude'
   try {history=JSON.parse(localStorage.getItem('flows.repos')??'[]')}catch{history=[]}
   try {

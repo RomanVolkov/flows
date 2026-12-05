@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { WorkflowField } from './workspace'
-import { coerceWorkflowInputs, workflowControl } from './workflow'
+import { coerceWorkflowInputs, workflowControl, resolveWorkflowChoice } from './workflow'
 
 describe('workflow inputs', () => {
   const fields: WorkflowField[] = [
@@ -28,4 +28,12 @@ describe('workflow inputs', () => {
     expect(workflowControl({ ...fields[3], control: 'select' })).toBe('select')
     expect(workflowControl({ name: 'directory', type: 'string', required: true })).toBe('folder')
   })
+})
+
+test('checks the selected workflow revision while the library prepares', () => {
+  const choice = { id: 'review', digest: 'first' }
+  expect(resolveWorkflowChoice(choice, [], true)).toBe('waiting')
+  expect(resolveWorkflowChoice(choice, [], false)).toBe('missing')
+  expect(resolveWorkflowChoice(choice, [choice], true)).toBe('ready')
+  expect(resolveWorkflowChoice(choice, [{...choice, digest:'next'}], false)).toBe('changed')
 })
