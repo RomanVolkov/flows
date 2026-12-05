@@ -5,7 +5,7 @@
   import { draw, moving, type Colors, type Band } from './render'
   import { banded, click, dirOf, near, nearest, roots } from './select'
   import { monoStack, stateColors, theme } from '../theme'
-  import { fit, onWheel, pan, reveal, toLayout, zoomAt, type View } from './view'
+  import { centerOn, fit, onWheel, pan, reveal, toLayout, zoomAt, type View } from './view'
 
   let { graph, selection = $bindable([]), attention = new Set(), onopen, onremove }: {
     graph: Graph
@@ -44,6 +44,13 @@
   }
   const base = $derived(layout(graph))
   const l = $derived(shift(base, graph, offsets))
+  export function centerNode(id: string) {
+    const box = l.boxes.get(id)
+    const viewport = canvas.parentElement
+    if (!box || !viewport) return
+    touched = true
+    view = centerOn(view, box, viewport.clientWidth, viewport.clientHeight)
+  }
   const colors: Colors = $derived({
     states: stateColors($theme), ink: $theme.foreground, dim: $theme.palette[8], selected: $theme.selection_background,
     font: monoStack($theme),

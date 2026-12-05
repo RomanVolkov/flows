@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clip, fit, MAX_SCALE, onWheel, pan, reveal, toLayout, toScreen, zoomAt } from './view'
+import { centerOn, clip, fit, MAX_SCALE, onWheel, pan, reveal, toLayout, toScreen, zoomAt } from './view'
 
 describe('view', () => {
   it('maps both ways', () => {
@@ -53,4 +53,11 @@ describe('view', () => {
     expect(clip('a much longer title', 100, m)).toBe('a much lo…')
     expect(clip('abc', 5, m)).toBe('…')
   })
+})
+
+it.each([[1,800,400],[2,350,920],[0.25,901,701]])('centers a shifted box at zoom %f in %i × %i', (scale,w,h) => {
+  const box = {x:-280, y:1205, w:160, h:68}
+  const view = centerOn({x:90, y:-40, scale}, box, w, h)
+  expect(view.scale).toBe(scale)
+  expect(toScreen(view, box.x + box.w/2, box.y + box.h/2)).toEqual({x:w/2, y:h/2})
 })

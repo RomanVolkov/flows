@@ -743,3 +743,41 @@ for (const state of ['available','changed','removed']) {
     expect(await page.evaluate(()=>window.mockDesktop.calls.some(c=>c.action==='runWorkflow'))).toBe(false)
   })
 }
+
+test('command palette centers the picked live harness and opens its terminal', async ({page,launch}) => {
+  await launch(running,{native:true})
+  const canvas=page.locator('.canvas canvas')
+  await canvas.dispatchEvent('wheel',{deltaX:2400,deltaY:1800,deltaMode:0})
+  await page.keyboard.press('Meta+k')
+  await page.getByRole('option',{name:/Find a harness/}).click()
+  const input=page.getByRole('combobox',{name:'Find a harness'})
+  await input.fill('nomatch')
+  await expect(page.getByText('No matches.')).toBeVisible()
+  await input.fill('rv ch')
+  await input.press('Enter')
+  const terminal=page.getByRole('dialog',{name:'Review changes'})
+  await expect(terminal).toHaveAttribute('data-renderer','native')
+  await page.keyboard.press('Meta+k')
+  await expect(page.getByRole('dialog',{name:'Command palette'})).toHaveCount(0)
+  await terminal.getByTitle(/Close/).click()
+  await expect(canvas).toBeFocused()
+  await expect(page.getByRole('heading',{name:'Review changes'})).toBeVisible()
+  // Double-click the center after the inspector has taken its share of the canvas.
+  await canvas.dblclick()
+  await expect(terminal).toBeVisible()
+  expect(await page.evaluate(()=>window.mockDesktop.calls.filter(c=>c.action==='openNative').map(c=>c.args[0]))).toEqual(['attempt-1','attempt-1'])
+})
+
+test('command palette removes a harness when its host exits during search', async ({page,launch}) => {
+  await launch(running)
+  await page.keyboard.press('Meta+k')
+  await page.getByRole('option',{name:/Find a harness/}).click()
+  await expect(page.getByRole('option',{name:/Review changes/})).toBeVisible()
+  await page.evaluate(snapshot=>window.mockDesktop.emit('flows:snapshot',snapshot),{
+    ...running,sessions:running.sessions.map(s=>({...s,status:'exited'}))
+  })
+  await expect(page.getByText('No live harnesses.')).toBeVisible()
+  await expect(page.getByRole('option',{name:/Review changes/})).toHaveCount(0)
+  await page.getByRole('option',{name:/New session/}).click()
+  await expect(page.getByRole('dialog',{name:'New session'})).toBeVisible()
+})

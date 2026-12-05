@@ -20,6 +20,14 @@ export function zoomAt(v: View, sx: number, sy: number, factor: number): View {
   return { scale, x: p.x - sx / scale, y: p.y - sy / scale }
 }
 
+export function centerOn(v: View, rect: { x: number; y: number; w: number; h: number }, width: number, height: number): View {
+  return {
+    scale: v.scale,
+    x: rect.x + rect.w / 2 - width / (2 * v.scale),
+    y: rect.y + rect.h / 2 - height / (2 * v.scale),
+  }
+}
+
 // reveal moves the view the least so a layout rectangle is on a w × h screen, a margin from its edges.
 export function reveal(v: View, r: { x: number; y: number; w: number; h: number }, w: number, h: number, margin = 40): View {
   const a = toScreen(v, r.x, r.y), b = toScreen(v, r.x + r.w, r.y + r.h)
