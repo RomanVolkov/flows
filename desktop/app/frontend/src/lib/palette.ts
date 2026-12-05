@@ -1,7 +1,7 @@
 import type { LiveSession, WorkflowSummary, Workspace } from './workspace'
 
 export type Entry = { title: string; detail: string } & (
-  | { kind: 'new' | 'settings' | 'find' }
+  | { kind: 'new' | 'settings' | 'find' | 'analytics' | 'help' }
   | { kind: 'workflow'; id: string; digest: string }
   | { kind: 'harness'; id: string; attempt: string; agent: string }
 )
@@ -9,6 +9,8 @@ export type Entry = { title: string; detail: string } & (
 export const actions: Entry[] = [
   { kind: 'new', title: 'New session', detail: '⌘N' },
   { kind: 'settings', title: 'Settings', detail: '⌘.' },
+  { kind: 'analytics', title: 'Analytics', detail: 'Tokens by day and model' },
+  { kind: 'help', title: 'Help · Keyboard shortcuts', detail: '?' },
   { kind: 'find', title: 'Find an agent…', detail: 'Search live terminals' },
 ]
 

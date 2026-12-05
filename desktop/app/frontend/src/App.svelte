@@ -32,6 +32,7 @@
    try { localStorage.setItem(welcomeSeenKey, '1') } catch {}
  }
  let canvasView:ReturnType<typeof Canvas>
+ let analyticsOpen=$state(false)
  let paletteOpen=$state(false)
  let initialWorkflow=$state<WorkflowChoice>()
  let harnesses=$derived(paletteOpen ? liveHarnesses(snapshot,sessions) : [])
@@ -48,6 +49,8 @@
      void tick().then(()=>canvasView.centerNode(entry.id))
      term={id:entry.attempt,title:entry.title,agent:entry.agent}
    }else if(entry.kind==='settings') settingsOpen=true
+   else if(entry.kind==='analytics') analyticsOpen=true
+   else if(entry.kind==='help') shortcutsOpen=true
    else if(entry.kind==='new'||entry.kind==='workflow'){
      initialWorkflow=entry.kind==='workflow'?entry:undefined
      creating=true
@@ -141,7 +144,7 @@
 </script>
 <svelte:window onkeydowncapture={shortcut}/>
 <div class="app">{#if error}<div class="banner">The daemon does not answer: {error}. Retrying…</div>{/if}
-<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen} onwelcome={()=>{settingsOpen=false;welcomeOpen=true}}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
+<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend bind:chart={analyticsOpen}/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen} onwelcome={()=>{settingsOpen=false;welcomeOpen=true}}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
 <div class="main"><div class="canvas"><Canvas bind:this={canvasView} {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
 {#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} oninspect={inspect} onremove={id=>askRemove([id])} onselect={id=>selection=[id]} onchooseworkflow={()=>creating=true}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>

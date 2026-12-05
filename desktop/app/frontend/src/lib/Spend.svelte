@@ -10,7 +10,7 @@
   let pick = $state(0)
   let shown = $state<Totals | undefined>()
   let error = $state<string | undefined>()
-  let chart = $state(false)
+  let { chart = $bindable(false) }: { chart?: boolean } = $props()
 
   const get = (since: string) => fetchTotals(since, '') as Promise<Totals>
 

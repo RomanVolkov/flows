@@ -792,3 +792,15 @@ test('command palette removes a harness when its host exits during search', asyn
   await page.getByRole('option',{name:/New session/}).click()
   await expect(page.getByRole('dialog',{name:'New session'})).toBeVisible()
 })
+
+for (const [query, name] of [['analytics', 'Tokens by day'], ['help', 'Keyboard shortcuts']]) {
+  test('opens ' + name + ' from the command palette', async ({page, launch}) => {
+    await launch()
+    await page.keyboard.press('Meta+k')
+    const input = page.getByRole('combobox', {name:'Search commands and workflows'})
+    await input.fill(query)
+    await input.press('Enter')
+    await expect(page.getByRole('dialog', {name, exact:true})).toBeVisible()
+    await expect(page.getByRole('dialog', {name:'Command palette'})).toHaveCount(0)
+  })
+}

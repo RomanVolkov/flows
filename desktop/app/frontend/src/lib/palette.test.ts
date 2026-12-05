@@ -6,7 +6,7 @@ test('matches names by ordered letters and ranks exact names before prefixes', (
   const entries = mainEntries(['weekly-review','review','review-all'].map(id => ({
     id, digest:id, version:'1', path:'', origin:'', form:{fields:[]},
   })))
-  expect(search(entries,'').slice(0,3)).toEqual(actions)
+  expect(search(entries,'').slice(0,actions.length)).toEqual(actions)
   expect(search(entries,'REVIEw').map(e=>e.title)).toEqual(['review','review-all','weekly-review'])
   expect(search(entries,'wk rv').map(e=>e.title)).toEqual(['weekly-review'])
   expect(search(entries,'zz')).toEqual([])
