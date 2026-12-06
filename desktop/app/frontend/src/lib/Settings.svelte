@@ -4,11 +4,21 @@
  import PackageImport from './PackageImport.svelte'
  import WorkflowInputs from './WorkflowInputs.svelte'
  import {coerceWorkflowInputs} from './workflow'
- let {open=$bindable(false),onwelcome}:{open?:boolean;onwelcome:()=>void}=$props()
+ let {open=$bindable(false),onwelcome,onrepair}:{open?:boolean;onwelcome:()=>void;onrepair:(node:string,attempt:string)=>void}=$props()
  let value=$state<any>(), available=$state<{id:string;version:string}[]>([])
  let appVersion=$state('')
  let entries=$state<LibraryEntry[]>([])
  let exportID=$state(''), exportedPath=$state('')
+ async function repairPackage(path:string,diagnostics:string[]){
+  const result=await request<{node_id:string;attempt_id:string}>('repairImport',JSON.stringify({request_id:crypto.randomUUID(),path,diagnostics}))
+  close()
+  onrepair(result.node_id,result.attempt_id)
+ }
+ async function repairInstalled(entry:LibraryEntry){
+  busy=true;error=''
+  try{await repairPackage(entry.path,(entry.diagnostics??[]).map(d=>[d.file,d.message].filter(Boolean).join(' ')))}
+  catch(e){error=String(e)}finally{busy=false}
+ }
  async function exportWorkflow(){
   busy=true;error='';exportedPath=''
   try{exportedPath=await request<string>('exportArchive',exportID)}catch(e){error=String(e)}finally{busy=false}
@@ -86,9 +96,9 @@
    <label for="export-workflow">Workflow to export</label>
    <div class="library-row"><select id="export-workflow" bind:value={exportID} onchange={()=>exportedPath=''}><option value="">Select a workflow</option>{#each entries.filter(e=>e.kind==='workflow'&&e.status==='ready') as item}<option value={item.id}>{item.id} · {item.version}</option>{/each}</select>
    <button class="folder" disabled={busy||!exportID} onclick={exportWorkflow}>Export .flows…</button></div>
-   <PackageImport onimport={refreshLibrary}/>
+   <PackageImport onimport={refreshLibrary} onrepair={repairPackage}/>
    {#if exportedPath}<p role="status" class="hint">Saved to {exportedPath}</p>{/if}
-   {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{/if}</li>{/each}</ul>{/if}</section>
+   {#if packageIssues.length}<ul class="package-issues" aria-label="Package preparation">{#each packageIssues as entry (entry.path)}<li><span class="mono">{entry.id}</span> <span class="hint">{entry.kind} · {entry.status==='preparing'?'Preparing…':'Invalid'}</span>{#if entry.diagnostics?.length}<ul>{#each entry.diagnostics as diagnostic}<li class="error">{diagnostic.message}</li>{/each}</ul>{#if entry.status==='invalid'}<button disabled={busy} onclick={()=>repairInstalled(entry)}>Fix with an agent…</button>{/if}{/if}</li>{/each}</ul>{/if}</section>
   {/if}
   <section><button onclick={onwelcome}>Show welcome guide again</button></section>
  {:else if section==='environment'}

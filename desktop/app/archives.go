@@ -70,14 +70,8 @@ func (a *App) archiveRequest(action, payload string) (string, error) {
 			}
 		}
 		result = path
-	case "previewArchive":
-		preview, err := exchange.PreviewBundle(a.home, payload)
-		if err != nil {
-			return "", err
-		}
-		result = preview
-	case "importArchive":
-		receipt, err := exchange.ImportBundle(a.ctx, a.home, payload, exchange.BundleImportOptions{DeferToolPreparation: true})
+	case "importArchive", "replaceArchive":
+		receipt, err := exchange.ImportBundle(a.ctx, a.home, payload, exchange.BundleImportOptions{DeferToolPreparation: true, AllowOverwrite: action == "replaceArchive"})
 		if err != nil {
 			return "", err
 		}

@@ -75,7 +75,7 @@ func run() int {
 			}
 			return 0
 		case "--help", "-h":
-			fmt.Fprintln(os.Stdout, "Usage: flows {version|status|shutdown|sdk path|import PATH [--json]|validate DIRECTORY [--json] [--check-dependencies] [--summary]|workflow list|run ID --inputs-json JSON|catalog list|describe ID|spec show TOPIC}")
+			fmt.Fprintln(os.Stdout, "Usage: flows {version|status|shutdown|sdk path|import PATH [--overwrite] [--repair] [--json]|validate DIRECTORY [--json] [--check-dependencies] [--summary]|workflow list|run ID --inputs-json JSON|catalog list|describe ID|spec show TOPIC}")
 			return 0
 		}
 	}

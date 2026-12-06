@@ -79,7 +79,7 @@ func (a *App) OpenedFile() string {
 func (a *App) Request(action, payload string) (string, error) {
 	method, path := http.MethodGet, ""
 	switch action {
-	case "choosePackageFolder", "chooseArchive", "exportArchive", "previewArchive", "importArchive":
+	case "choosePackageFolder", "chooseArchive", "exportArchive", "importArchive", "replaceArchive":
 		return a.archiveRequest(action, payload)
 	case "usage", "daily":
 		var filter struct {
@@ -158,6 +158,12 @@ func (a *App) Request(action, payload string) (string, error) {
 		method, path = http.MethodPost, "/v1/library/preview"
 	case "validatePackage":
 		method, path = http.MethodPost, "/v1/library/validate"
+	case "previewArchive":
+		method, path = http.MethodPost, "/v1/library/preview-archive"
+		data, _ := json.Marshal(map[string]string{"path": payload})
+		payload = string(data)
+	case "repairImport":
+		method, path = http.MethodPost, "/v1/library/repair"
 	case "importPackage":
 		method, path = http.MethodPost, "/v1/library/import"
 	case "preview":
@@ -170,9 +176,12 @@ func (a *App) Request(action, payload string) (string, error) {
 		return "", errors.New("unknown workspace action")
 	}
 	timeout := 12 * time.Second
+	if action == "validatePackage" || action == "previewArchive" {
+		timeout = 40 * time.Second
+	}
 	if action == "autoRenameNode" {
 		timeout = 55 * time.Second
-	} else if action == "newSession" {
+	} else if action == "newSession" || action == "repairImport" {
 		timeout = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

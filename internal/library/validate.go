@@ -13,26 +13,34 @@ import (
 
 // ValidationReport contains parser and compiler diagnostics for one package.
 type ValidationReport struct {
-	Valid       bool                  `json:"valid"`
-	Kind        PackageKind           `json:"kind,omitempty"`
-	ID          string                `json:"id,omitempty"`
-	Directory   string                `json:"directory"`
-	Summary     string                `json:"summary"`
-	Diagnostics []workflow.Diagnostic `json:"diagnostics"`
+	structurallyValid bool
+	Valid             bool                  `json:"valid"`
+	Kind              PackageKind           `json:"kind,omitempty"`
+	ID                string                `json:"id,omitempty"`
+	Directory         string                `json:"directory"`
+	Summary           string                `json:"summary"`
+	Diagnostics       []workflow.Diagnostic `json:"diagnostics"`
 }
 
 // Validate checks whether a workflow or tool package can be registered by Flows.
 func Validate(home paths.Home, dir string) ValidationReport {
-	return validate(context.Background(), home, dir, false)
+	return validate(context.Background(), home, home, dir, false)
 }
 
 // ValidateWithDependencies also checks local runtime prerequisites. It works
 // without importing the package or executing any workflow nodes.
 func ValidateWithDependencies(ctx context.Context, home paths.Home, dir string) ValidationReport {
-	return validate(ctx, home, dir, true)
+	return validate(ctx, home, home, dir, true)
 }
 
-func validate(ctx context.Context, home paths.Home, dir string, checkDependencies bool) (report ValidationReport) {
+// ValidateBundlePackage resolves references against the incoming packages before promotion.
+func ValidateBundlePackage(ctx context.Context, home paths.Home, packageRoot, dir string, dependencies bool) ValidationReport {
+	indexHome := home
+	indexHome.Config = packageRoot
+	return validate(ctx, home, indexHome, dir, dependencies)
+}
+
+func validate(ctx context.Context, home, indexHome paths.Home, dir string, checkDependencies bool) (report ValidationReport) {
 	defer func() { report.Summary = validationSummary(report, checkDependencies) }()
 	absDir, err := filepath.Abs(dir)
 	report = ValidationReport{Directory: dir, Diagnostics: []workflow.Diagnostic{}}
@@ -56,7 +64,7 @@ func validate(ctx context.Context, home paths.Home, dir string, checkDependencie
 		reg := catalog.NewRegistry()
 		_ = reg.RegisterBuiltins()
 		installed := make(map[string]string)
-		if snap, scanErr := Scan(home, nil); scanErr == nil {
+		if snap, scanErr := Scan(indexHome, nil); scanErr == nil {
 			_ = PublishTools(snap, reg, nil)
 			for _, entry := range snap.Entries {
 				if entry.Kind == KindWorkflow {
@@ -84,7 +92,9 @@ func validate(ctx context.Context, home paths.Home, dir string, checkDependencie
 		_, report.Diagnostics = workflow.CompileWithLoader(def, reg, loader)
 		report.Valid = len(report.Diagnostics) == 0
 		if report.Valid && checkDependencies {
+			report.structurallyValid = true
 			checker := newDependencyValidator(ctx, home, &report)
+			checker.staged = indexHome.Config != home.Config
 			checker.workflow(def, reg, loader)
 		}
 		return report
@@ -102,6 +112,7 @@ func validate(ctx context.Context, home paths.Home, dir string, checkDependencie
 		}
 		report.Valid = true
 		if checkDependencies {
+			report.structurallyValid = true
 			checker := newDependencyValidator(ctx, home, &report)
 			checker.tool(absDir, pkg.PackageID, false)
 		}
@@ -146,7 +157,7 @@ func invalid(report ValidationReport, code, message string) ValidationReport {
 
 // An unresolved dependency can be prepared after the package is imported.
 func (report ValidationReport) Importable() bool {
-	if report.Valid {
+	if report.Valid || report.structurallyValid {
 		return true
 	}
 	if report.Kind != KindWorkflow || len(report.Diagnostics) == 0 {

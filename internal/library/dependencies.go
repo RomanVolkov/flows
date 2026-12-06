@@ -19,6 +19,7 @@ import (
 )
 
 type dependencyValidator struct {
+	staged   bool
 	ctx      context.Context
 	home     paths.Home
 	settings config.Settings
@@ -137,7 +138,7 @@ func (c *dependencyValidator) workflow(def *workflow.Definition, reg *catalog.Re
 				if op.ExecutionKind != catalog.ExecPlugin {
 					c.issue(def.File, "missing_plugin_implementation", fmt.Sprintf("Operation %s needs a plugin implementation", node.Uses), false)
 				}
-				c.tool(pkg.SourcePath, pkg.PackageID, true)
+				c.tool(pkg.SourcePath, pkg.PackageID, !c.staged)
 			}
 		}
 	}
@@ -227,7 +228,10 @@ func (c *dependencyValidator) credential(file, provider, id string) {
 	case "zulip":
 		vars = []string{"FLOWS_ZULIP_URL", "FLOWS_ZULIP_EMAIL", "FLOWS_ZULIP_API_KEY"}
 	default:
-		if c.settings.Credentials[id] == "" {
+		ref := c.settings.Credentials[id]
+		if name, ok := strings.CutPrefix(ref, "env:"); ok && os.Getenv(name) == "" {
+			c.issue(file, "missing_credential", fmt.Sprintf("Set %s for %s", name, provider), false)
+		} else if ref == "" {
 			c.issue(file, "missing_credential", fmt.Sprintf("Configure credential %s for %s", id, provider), false)
 		} else {
 			c.issue(file, "dependency_deferred", fmt.Sprintf("Credential %s is configured. Verify its access with a read-only request.", id), true)

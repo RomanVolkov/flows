@@ -69,18 +69,8 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 		}
 	}()
 
-	for rel, data := range prev.payloads {
-		target := filepath.Join(stageRoot, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			return BundleImportReceipt{}, err
-		}
-		mode := os.FileMode(0600)
-		if prev.executables[rel] {
-			mode = 0700
-		}
-		if err := os.WriteFile(target, data, mode); err != nil {
-			return BundleImportReceipt{}, err
-		}
+	if err := prev.extract(stageRoot); err != nil {
+		return BundleImportReceipt{}, err
 	}
 
 	for _, pkg := range prev.Manifest.Packages {
@@ -90,6 +80,10 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 		info, err := library.Preview(home, filepath.Join(stageRoot, filepath.FromSlash(pkg.Path)))
 		if err != nil {
 			return BundleImportReceipt{}, err
+		}
+		report := library.ValidateBundlePackage(ctx, home, filepath.Join(stageRoot, "packages"), filepath.Join(stageRoot, filepath.FromSlash(pkg.Path)), false)
+		if !report.Importable() {
+			return BundleImportReceipt{}, fmt.Errorf("cannot import %s: %s", pkg.ID, report.Diagnostics[0].Error())
 		}
 		if string(info.Kind) != pkg.Kind || info.ID != pkg.ID || info.Version != pkg.Version {
 			return BundleImportReceipt{}, fmt.Errorf("%w: package metadata mismatch for %s", ErrMalformedBundle, pkg.ID)
@@ -237,4 +231,22 @@ func copyStageTree(src, dst string) error {
 		}
 		return os.WriteFile(out, data, 0600)
 	})
+}
+
+func (prev BundlePreview) extract(stageRoot string) error {
+	for rel, data := range prev.payloads {
+		target := filepath.Join(stageRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			return err
+		}
+		mode := os.FileMode(0600)
+		if prev.executables[rel] {
+			mode = 0700
+		}
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

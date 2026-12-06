@@ -215,6 +215,8 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			workflows.serveHTTP(w, r)
 		case "/v1/schedules", "/v1/schedules/put":
 			workflows.serveSchedules(w, r)
+		case "/v1/library/repair":
+			handleImportRepair(w, r, runs)
 		case "/v1/library":
 			handleLibrary(w, r, home, libraryWorker)
 		case "/v1/environment", "/v1/environment/":

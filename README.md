@@ -56,7 +56,9 @@ If you installed through Homebrew, update with `brew update && brew upgrade --ca
 | **Validate package** | Checks a folder containing a workflow or tool manifest for configuration errors and missing dependencies. |
 
 To add a package, choose **Settings → General → Workflows and tools → Import…** and select its folder or .flows archive.
-From a terminal or harness, use `flows import ./my-package` or `flows import ./review.flows`. Add `--json` for the import receipt.
+From a terminal or harness, use `flows import ./my-package` or `flows import ./review.flows`. Add `--json` for the import receipt. To upgrade an installed workflow or tool with the same ID, choose **Replace** in the import dialog or pass `--overwrite` on the CLI. This also replaces local edits to that package.
+
+Import diagnostics identify missing prerequisites and invalid package definitions. Choose **Fix with an agent…**, or rerun the CLI import with `--repair`, to open an authoring session with the source path and diagnostics. Runtime prerequisites can be addressed after importing. The repair agent can guide you through CLI setup, credentials, validation, and retrying the import.
 Once Flows prepares a workflow package, it appears in **Run a workflow**.
 
 ## Learn more

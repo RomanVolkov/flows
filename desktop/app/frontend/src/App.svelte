@@ -144,7 +144,7 @@
 </script>
 <svelte:window onkeydowncapture={shortcut}/>
 <div class="app">{#if error}<div class="banner">The daemon does not answer: {error}. Retrying…</div>{/if}
-<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend bind:chart={analyticsOpen}/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen} onwelcome={()=>{settingsOpen=false;welcomeOpen=true}}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
+<header class="top"><span class="brand mono">flows</span><span class="grow"></span><Spend bind:chart={analyticsOpen}/><button class="quiet shortcuts-toggle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={()=>shortcutsOpen=true}>?</button><Settings bind:open={settingsOpen} onrepair={(node,attempt)=>{selection=[node];term={id:attempt,title:'Repair package import',agent:'Agent'}}} onwelcome={()=>{settingsOpen=false;welcomeOpen=true}}/><button class="primary" onclick={()=>creating=true}>New session <span class="kbd">⌘N</span></button></header>
 <div class="main"><div class="canvas"><Canvas bind:this={canvasView} {graph} {attention} bind:selection onopen={attach} onremove={askRemove}/></div>
 {#if selected&&graph.nodes.has(selected)}<Sidebar {graph} {selected} onattach={attach} oninspect={inspect} onremove={id=>askRemove([id])} onselect={id=>selection=[id]} onchooseworkflow={()=>creating=true}/>
 {:else if selection.length>1}<Selection {graph} ids={selection} onpick={id=>selection=[id]} onremove={askRemove}/>{/if}</div>

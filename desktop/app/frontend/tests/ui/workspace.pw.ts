@@ -804,3 +804,51 @@ for (const [query, name] of [['analytics', 'Tokens by day'], ['help', 'Keyboard 
     await expect(page.getByRole('dialog', {name:'Command palette'})).toHaveCount(0)
   })
 }
+
+for (const archive of [false,true]) {
+  test('explicitly replaces an installed '+(archive?'archive':'folder')+' from import preview',async ({page,launch})=>{
+    await launch()
+    await page.evaluate(()=>{
+      const app=window.go.main.App, original=app.Request
+      app.Request=async(action,payload)=>{
+        const pkg={kind:'tool',id:'review',version:'2.0'}
+        if(action==='choosePackageFolder'||action==='chooseArchive')return JSON.stringify('/shared/review')
+        if(action==='validatePackage')return JSON.stringify({...pkg,valid:true})
+        if(action==='previewPackage')return JSON.stringify({...pkg,status:'conflict'})
+        if(action==='previewArchive')return JSON.stringify({manifest:{packages:[pkg]},status:'conflict',engine_compatible:true})
+        if(action==='replaceArchive'||action==='importPackage'){window.mockDesktop.calls.push({action,args:[payload]});return '{}'}
+        return original(action,payload)
+      }
+    })
+    await page.getByRole('button',{name:'Settings',exact:true}).click()
+    await page.getByRole('button',{name:'Import…',exact:true}).click()
+    const dialog=page.getByRole('dialog',{name:'Import workflow or tool'})
+    await dialog.getByRole('button',{name:archive?'Choose .flows file…':'Choose folder…'}).click()
+    await dialog.getByRole('button',{name:'Replace',exact:true}).click()
+    await expect(dialog).toHaveCount(0)
+    const call=await page.evaluate(()=>window.mockDesktop.calls.find(c=>['replaceArchive','importPackage'].includes(c.action)))
+    expect(call?.args[0]).toBe(archive?'/shared/review':JSON.stringify({directory:'/shared/review',allow_overwrite:true}))
+  })
+}
+
+test('offers validation diagnostics and opens the repair agent for the selected package',async({page,launch})=>{
+  await launch()
+  await page.evaluate(()=>{
+    let app=window.go.main.App, original=app.Request
+    app.Request=async(action,payload)=>{
+      if(action==='choosePackageFolder')return JSON.stringify('/shared/broken tool')
+      if(action==='validatePackage')return JSON.stringify({valid:false,importable:false,diagnostics:[{file:'tool.yaml',line:7,message:'Invalid operation'}]})
+      if(action==='repairImport'){window.mockDesktop.calls.push({action,args:[payload]});return JSON.stringify({node_id:'repair',attempt_id:'new-attempt'})}
+      return original(action,payload)
+    }
+  })
+  await page.getByRole('button',{name:'Settings',exact:true}).click()
+  await page.getByRole('button',{name:'Import…',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'Import workflow or tool'})
+  await dialog.getByRole('button',{name:'Choose folder…'}).click()
+  await expect(dialog.getByText('tool.yaml:7 Invalid operation')).toBeVisible()
+  await dialog.getByRole('button',{name:'Fix with an agent…'}).click()
+  await expect(page.getByRole('dialog',{name:'Repair package import'})).toBeVisible()
+  const payload=await page.evaluate(()=>window.mockDesktop.calls.find(c=>c.action==='repairImport')?.args[0])
+  expect(JSON.parse(String(payload))).toMatchObject({path:'/shared/broken tool',diagnostics:expect.arrayContaining(['tool.yaml:7 Invalid operation'])})
+})
