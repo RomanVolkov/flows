@@ -263,7 +263,7 @@ for (const kind of ['Workflow', 'Tool']) {
     expect(prompt).toContain('core.harness')
     expect(prompt).toContain('flows validate "<package-directory>" --json --check-dependencies')
     expect(prompt).toContain('Existing tools to reuse')
-    expect(prompt).toContain('Tools to implement')
+    expect(prompt).toContain('Actions and shared tools to implement')
     expect(prompt).toContain('Harness steps')
     expect(prompt).toContain('Wait for explicit approval before writing implementation files')
     expect(prompt).toContain('The user selected: ' + kind.toLowerCase())
