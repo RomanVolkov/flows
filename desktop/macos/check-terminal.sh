@@ -7,7 +7,7 @@ if [ "${1:-}" = "--bench" ]; then
     shift
 fi
 
-probe=$1
+probe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 fixture=$2
 work=$(mktemp -d /tmp/flows-probe.XXXXXX)
 host=
@@ -55,6 +55,9 @@ if [ "$bench_only" -eq 1 ]; then
     exit 0
 fi
 
+# 0. Native pasteboard escaping and file URL extraction unit tests.
+FLOWS_TERMINAL_MODE=unit "$(dirname "$probe")/flows-terminal-window"
+
 # 1. Interactive production host attach, IME, control, paste, mouse, and resize across phases 1 and 2.
 "$probe" host "$work/pty.sock" python3 "$fixture" "$work/ready" &
 host=$!
@@ -80,6 +83,12 @@ stop_host
 host=$!
 wait_ready "$work/own.ready"
 FLOWS_TERMINAL_MODE=ownership "$probe" window "$work/own.sock"
-FLOWS_WORKSPACE_PROBE_EXE="$probe" FLOWS_WORKSPACE_SOCKET="$work/own.sock" FLOWS_WORKSPACE_SESSION="probe" \
+stop_host
+
+# 4. WorkspaceView live attach, resize, detach, and reconnect.
+"$probe" host "$work/ws.sock" python3 "$fixture" --ownership "$work/ws.ready" &
+host=$!
+wait_ready "$work/ws.ready"
+FLOWS_WORKSPACE_PROBE_EXE="$probe" FLOWS_WORKSPACE_SOCKET="$work/ws.sock" FLOWS_WORKSPACE_SESSION="probe" \
     "$(dirname "$probe")/flows-workspace-tests"
 stop_host

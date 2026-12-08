@@ -53,6 +53,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onTitle)(NSString *title);
 @property(nonatomic, copy, nullable) void (^onCloseShortcut)(void);
 
++ (NSString *)shellEscapePath:(NSString *)path;
++ (nullable NSString *)pasteTextFromPasteboard:(nullable NSPasteboard *)pasteboard;
+- (BOOL)pasteFromPasteboard:(nullable NSPasteboard *)pasteboard;
 - (BOOL)attachWithExecutable:(NSString *)executable
                   socketPath:(NSString *)socketPath
                    sessionID:(NSString *)sessionID

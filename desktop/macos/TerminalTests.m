@@ -388,12 +388,118 @@ static int gRunStatus = 0;
 
 @end
 
-int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: flows-terminal-window PROBE_EXE SOCKET [SESSION]\n");
-        return 2;
+static BOOL expectEqualString(const char *label, NSString *actual, NSString *expected) {
+    if ((actual == nil && expected == nil) || (actual != nil && [actual isEqualToString:expected])) {
+        return YES;
     }
+    fprintf(stderr, "FAIL %s: got %s, want %s\n",
+        label,
+        actual ? actual.UTF8String : "<nil>",
+        expected ? expected.UTF8String : "<nil>");
+    return NO;
+}
+
+static int runPasteboardUnitTests(void) {
+    BOOL ok = YES;
+
+    // 1. shellEscapePath cases
+    ok &= expectEqualString("escape-empty", [TerminalView shellEscapePath:@""], @"");
+    ok &= expectEqualString("escape-plain", [TerminalView shellEscapePath:@"/tmp/notes.md"], @"/tmp/notes.md");
+    ok &= expectEqualString("escape-spaces-parens",
+        [TerminalView shellEscapePath:@"/tmp/Screenshot (1).png"],
+        @"/tmp/Screenshot\\ \\(1\\).png");
+    ok &= expectEqualString("escape-metachars",
+        [TerminalView shellEscapePath:@"/tmp/a\\b[0]{x}<y>\"'c`$!#&;|*?\td"],
+        @"/tmp/a\\\\b\\[0\\]\\{x\\}\\<y\\>\\\"\\'c\\`\\$\\!\\#\\&\\;\\|\\*\\?\\\td");
+    ok &= expectEqualString("escape-unicode",
+        [TerminalView shellEscapePath:@"/tmp/雪 テスト.txt"],
+        @"/tmp/雪\\ テスト.txt");
+
+    // 2. Empty and nil pasteboard
+    ok &= expectEqualString("pb-nil", [TerminalView pasteTextFromPasteboard:nil], nil);
+    NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+    @try {
+        [pb clearContents];
+        ok &= expectEqualString("pb-empty", [TerminalView pasteTextFromPasteboard:pb], nil);
+
+        // 3. Plain text fallback (verbatim, not shell-escaped)
+        [pb clearContents];
+        [pb setString:@"hello (world) $HOME" forType:NSPasteboardTypeString];
+        ok &= expectEqualString("pb-plain-text", [TerminalView pasteTextFromPasteboard:pb], @"hello (world) $HOME");
+
+        // 4. Single file URL with spaces + Finder's bare-filename string on same item (file URL wins)
+        [pb clearContents];
+        NSPasteboardItem *finderItem = [[NSPasteboardItem alloc] init];
+        NSURL *singleURL = [NSURL fileURLWithPath:@"/tmp/My File (1).png"];
+        [finderItem setString:singleURL.absoluteString forType:NSPasteboardTypeFileURL];
+        [finderItem setString:@"My File (1).png" forType:NSPasteboardTypeString];
+        [pb writeObjects:@[finderItem]];
+        ok &= expectEqualString("pb-finder-file-wins",
+            [TerminalView pasteTextFromPasteboard:pb],
+            @"/tmp/My\\ File\\ \\(1\\).png");
+
+        // 5. Real file-reference URL (file:///.file/id=...) resolved to POSIX path
+        NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"flows drop test %d.txt", getpid()]];
+        NSData *empty = [NSData data];
+        if (![empty writeToFile:tmpPath atomically:YES]) {
+            fprintf(stderr, "FAIL pb-file-ref: could not create temp file %s\n", tmpPath.UTF8String);
+            ok = NO;
+        } else {
+            @try {
+                NSURL *fileURL = [NSURL fileURLWithPath:tmpPath];
+                NSURL *refURL = [fileURL fileReferenceURL];
+                if (!refURL) {
+                    fprintf(stderr, "FAIL pb-file-ref: fileReferenceURL returned nil\n");
+                    ok = NO;
+                } else {
+                    [pb clearContents];
+                    [pb writeObjects:@[refURL]];
+                    NSString *expectedResolved = [TerminalView shellEscapePath:(refURL.filePathURL.path ?: tmpPath)];
+                    ok &= expectEqualString("pb-file-ref",
+                        [TerminalView pasteTextFromPasteboard:pb],
+                        expectedResolved);
+                }
+            } @finally {
+                [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+            }
+        }
+
+        // 6. Multiple file URLs joined with single space, no trailing space
+        [pb clearContents];
+        NSURL *u1 = [NSURL fileURLWithPath:@"/tmp/Screenshot (1).png"];
+        NSURL *u2 = [NSURL fileURLWithPath:@"/tmp/notes.md"];
+        [pb writeObjects:@[u1, u2]];
+        ok &= expectEqualString("pb-multi-file",
+            [TerminalView pasteTextFromPasteboard:pb],
+            @"/tmp/Screenshot\\ \\(1\\).png /tmp/notes.md");
+
+        // 7. pasteFromPasteboard: rejects detached view without surface/ownership
+        TerminalView *detached = [[TerminalView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+        if ([detached pasteFromPasteboard:pb]) {
+            fprintf(stderr, "FAIL paste-detached: expected NO when surface is NULL\n");
+            ok = NO;
+        }
+    } @finally {
+        [pb releaseGlobally];
+    }
+
+    if (ok) {
+        fprintf(stdout, "Verified pasteboard shell-escaping and file URL extraction unit tests\n");
+    }
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
     @autoreleasepool {
+        NSString *mode = NSProcessInfo.processInfo.environment[@"FLOWS_TERMINAL_MODE"] ?: @"fixture";
+        if ([mode isEqualToString:@"unit"]) {
+            return runPasteboardUnitTests();
+        }
+        if (argc < 3) {
+            fprintf(stderr, "usage: flows-terminal-window PROBE_EXE SOCKET [SESSION]\n");
+            return 2;
+        }
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         ProbeApp *delegate = [ProbeApp new];

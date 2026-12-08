@@ -109,6 +109,7 @@ static double percentileMs(NSArray<NSNumber *> *sorted, double p) {
 - (void)recordRenderSubmission;
 - (void)handleScrollbarUpdate:(ghostty_action_scrollbar_s)sb;
 - (void)handleTitleUpdate:(NSString *)title;
+- (BOOL)pasteText:(NSString *)text;
 @end
 
 @interface FlowsGhosttyRuntime ()
@@ -794,13 +795,76 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     ghostty_surface_key(self.surface, key);
 }
 
++ (NSString *)shellEscapePath:(NSString *)path {
+    if (path.length == 0) return @"";
+    static const char *const kEscapeChars = "\\ ()[]{}<>\"'`!#$&;|*?\t";
+    NSMutableString *result = [NSMutableString stringWithCapacity:path.length];
+    for (NSUInteger i = 0; i < path.length; i++) {
+        unichar c = [path characterAtIndex:i];
+        if (c < 128 && strchr(kEscapeChars, (char)c) != NULL) {
+            [result appendFormat:@"\\%C", c];
+        } else {
+            [result appendFormat:@"%C", c];
+        }
+    }
+    return result;
+}
+
++ (nullable NSString *)pasteTextFromPasteboard:(nullable NSPasteboard *)pasteboard {
+    if (!pasteboard) return nil;
+    NSArray<NSPasteboardItem *> *items = pasteboard.pasteboardItems;
+    if (items.count == 0) return nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSPasteboardItem *item in items) {
+        NSString *part = nil;
+        NSURL *url = nil;
+        NSString *urlString = [item stringForType:NSPasteboardTypeFileURL];
+        if (urlString.length > 0) {
+            url = [NSURL URLWithString:urlString];
+        }
+        if (!url) {
+            id plist = [item propertyListForType:NSPasteboardTypeFileURL];
+            if (plist) {
+                url = [[NSURL alloc] initWithPasteboardPropertyList:plist ofType:NSPasteboardTypeFileURL];
+            }
+        }
+        if (url.isFileURL) {
+            NSString *path = url.filePathURL.path ?: url.path;
+            if (path.length > 0) {
+                part = [TerminalView shellEscapePath:path];
+            }
+        }
+        if (part.length == 0) {
+            NSString *str = [item stringForType:NSPasteboardTypeString];
+            if (str.length > 0) {
+                part = str;
+            }
+        }
+        if (part.length > 0) {
+            [parts addObject:part];
+        }
+    }
+    if (parts.count == 0) return nil;
+    return [parts componentsJoinedByString:@" "];
+}
+
+- (BOOL)pasteText:(NSString *)text {
+    if (!self.surface || !self.inputOwner || text.length == 0) return NO;
+    const char *utf8 = text.UTF8String;
+    if (!utf8) return NO;
+    ghostty_surface_paste_text(self.surface, utf8, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    return YES;
+}
+
+- (BOOL)pasteFromPasteboard:(nullable NSPasteboard *)pasteboard {
+    if (!self.surface || !self.inputOwner) return NO;
+    NSString *text = [TerminalView pasteTextFromPasteboard:pasteboard];
+    return [self pasteText:text];
+}
+
 - (void)paste:(id)sender {
     (void)sender;
-    if (!self.surface || !self.inputOwner) return;
-    NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-    if (text.length != 0) {
-        ghostty_surface_paste_text(self.surface, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-    }
+    [self pasteFromPasteboard:NSPasteboard.generalPasteboard];
 }
 
 - (void)updatePointer:(NSEvent *)event {
