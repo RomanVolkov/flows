@@ -124,6 +124,63 @@ describe('layout', () => {
     expect(run.x - (find.x + find.w)).toBeLessThan(100)
   })
 
+  it('stacks separate subgraphs vertically while each graph grows horizontally', () => {
+    const g = graph(
+      [node('a'), node('b'), node('c'), node('solo'), node('d'), node('e')],
+      [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'd', to: 'e' }],
+    )
+    const l = layout(g)
+    const [a, b, c, solo, d, e] = ['a', 'b', 'c', 'solo', 'd', 'e'].map((id) => l.boxes.get(id)!)
+    expect(a.x).toBeLessThan(b.x)
+    expect(b.x).toBeLessThan(c.x)
+    expect(a.y).toBe(b.y)
+    expect(b.y).toBe(c.y)
+    expect(solo.x).toBe(a.x)
+    expect(solo.y).toBeGreaterThan(a.y + a.h)
+    expect(d.x).toBe(a.x)
+    expect(d.y).toBeGreaterThan(solo.y + solo.h)
+    expect(d.x).toBeLessThan(e.x)
+    expect(d.y).toBe(e.y)
+  })
+
+  it('pushes existing nodes clear when an expanding graph crosses them', () => {
+    // User placed g1 (a -> b) at origin and dragged standalone node x to the right of b.
+    // When g1 expands horizontally with c, c lands where x was; x moves down clear of g1.
+    const g = graph([node('a'), node('b'), node('c'), node('x')], [
+      { from: 'a', to: 'b' }, { from: 'b', to: 'c' },
+    ])
+    const base = layout(g)
+    const [c, x] = [base.boxes.get('c')!, base.boxes.get('x')!]
+    const moved = shift(base, g, {
+      a: { x: 10, y: 0 },
+      x: { x: c.x + 10 - x.x, y: c.y - x.y },
+    })
+    const [ma, mb, mc, mx] = ['a', 'b', 'c', 'x'].map((id) => moved.boxes.get(id)!)
+    expect(ma.y).toBe(mb.y)
+    expect(mb.y).toBe(mc.y)
+    expect(overlap(mc, mx)).toBe(false)
+    expect(mx.y).toBeGreaterThanOrEqual(mc.y + mc.h)
+  })
+
+  it('pushes a lower subgraph as a whole when an upper group expands into it', () => {
+    const g = graph([
+      node('g1', { kind: 'group' }), node('s1', { parent: 'g1' }), node('s2', { parent: 'g1' }), node('s3', { parent: 'g1' }),
+      node('g2', { kind: 'group' }), node('w1', { parent: 'g2' }),
+    ])
+    const base = layout(g)
+    const [s3, g2] = [base.boxes.get('s3')!, base.boxes.get('g2')!]
+    // Place g2 right where g1's newly expanded child s3 sits.
+    const moved = shift(base, g, {
+      g1: { x: 20, y: 0 },
+      g2: { x: s3.x + 20 - g2.x, y: s3.y - g2.y },
+    })
+    const all = [...moved.boxes.values()]
+    for (let i = 0; i < all.length; i++)
+      for (let j = i + 1; j < all.length; j++) expect(overlap(all[i], all[j])).toBe(false)
+    const [mg2, mw1] = [moved.boxes.get('g2')!, moved.boxes.get('w1')!]
+    expect(mw1.y - mg2.y).toBe(base.boxes.get('w1')!.y - g2.y)
+  })
+
   it('keeps what the layout placed clear of a node moved onto it', () => {
     const g = graph([node('a'), node('b'), node('c', { kind: 'group' }), node('d', { parent: 'c' })])
     const l = layout(g)

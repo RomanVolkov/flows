@@ -1,6 +1,6 @@
 // Layout of the node graph. Every node is a node, a group too: a group is linked to what it holds
-// (each child no sibling leads to), and the whole graph is laid out in layers from left to right
-// along the edges; separate graphs and single nodes are packed in rows. Pure functions: the canvas
+// (each child no sibling leads to), and each connected graph is laid out in layers from left to right
+// along the edges; separate graphs and single nodes are stacked vertically. Pure functions: the canvas
 // draws what they return.
 import { route, type Point } from './route'
 import type { Edge, Graph, Node } from '../graph'
@@ -130,34 +130,27 @@ export function layout(g: Graph): Layout {
     id: n.id, w: LEAF_W, h: LEAF_H,
     place: (x, y, out) => out.set(n.id, { id: n.id, x, y, w: LEAF_W, h: LEAF_H }),
   }))
-  const top = arrange(items, edges, MAX_ROW)
+  const top = arrange(items, edges)
   const boxes = new Map<string, Box>()
   top.place(0, 0, boxes)
   const lines = routedLines(edges, boxes, g)
   return { boxes, lines, w: top.w, h: top.h, links: edges }
 }
 
-// arrange lays out the nodes: connected ones in layers, then the graphs in rows no wider than maxRow.
-function arrange(items: Sized[], edges: Edge[], maxRow: number): { w: number; h: number; place: Sized['place'] } {
+// arrange lays out the nodes: connected ones in horizontal layers, then separate graphs stacked vertically.
+function arrange(items: Sized[], edges: Edge[]): { w: number; h: number; place: Sized['place'] } {
   const ids = new Set(items.map((i) => i.id))
   const local = edges.filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
   const comps = components(items, local)
   const parts = comps.map((c) => layered(c, local))
-  // shelf packing: left to right, a new row when the next does not fit
   const pos: { x: number; y: number }[] = []
-  let x = 0, y = 0, rowH = 0, w = 0
+  let y = 0, w = 0
   for (const p of parts) {
-    if (x > 0 && x + p.w > maxRow) {
-      y += rowH + ROW_GAP
-      x = 0
-      rowH = 0
-    }
-    pos.push({ x, y })
-    x += p.w + GAP_X
-    rowH = Math.max(rowH, p.h)
-    w = Math.max(w, x - GAP_X)
+    pos.push({ x: 0, y })
+    y += p.h + ROW_GAP
+    w = Math.max(w, p.w)
   }
-  const h = parts.length ? y + rowH : 0
+  const h = parts.length ? y - ROW_GAP : 0
   return { w, h, place: (ox, oy, out) => parts.forEach((p, i) => p.place(ox + pos[i].x, oy + pos[i].y, out)) }
 }
 
@@ -302,21 +295,84 @@ export function shift(l: Layout, g: Graph, offsets: Offsets): Layout {
     for (let n = parentOf(g, id); n; n = parentOf(g, n)) d++
     return d
   }
-  // siblings, the deepest first: what the layout placed goes below what was moved
+  const hits = (a: Box, b: Box) =>
+    a.x < b.x + b.w + GAP_Y && b.x < a.x + a.w + GAP_Y &&
+    a.y < b.y + b.h + GAP_Y && b.y < a.y + a.h + GAP_Y
+  const created = (id: string) => g.nodes.get(id)?.created ?? ''
+  const cmpId = (a: string, b: string) => created(a).localeCompare(created(b)) || a.localeCompare(b)
+
+  // Group boxes into connected components along l.links so collisions can be resolved
+  // both inside a component (siblings) and across components (whole subgraphs stay intact).
+  const compParent = new Map<string, string>([...boxes.keys()].map((id) => [id, id]))
+  const findComp = (id: string): string => {
+    while (compParent.get(id) !== id) id = compParent.get(id)!
+    return id
+  }
+  for (const e of l.links) {
+    if (compParent.has(e.from) && compParent.has(e.to)) {
+      compParent.set(findComp(e.from), findComp(e.to))
+    }
+  }
+  const compMap = new Map<string, string[]>()
+  for (const id of boxes.keys()) {
+    const r = findComp(id)
+    if (!compMap.has(r)) compMap.set(r, [])
+    compMap.get(r)!.push(id)
+  }
+
+  // 1. Intra-component collisions: deepest siblings first, unmoved nodes clear moved siblings.
   const containers = [...kids.keys()].sort((a, b) => (b ? depth(b) + 1 : 0) - (a ? depth(a) + 1 : 0))
   for (const cid of containers) {
     const ids = kids.get(cid)!
-    const created = (id: string) => g.nodes.get(id)?.created ?? ''
-    const placed = ids.filter((id) => offsets[id]).map((id) => boxes.get(id)!)
-    for (const id of ids.filter((id) => !offsets[id]).sort((a, b) => created(a).localeCompare(created(b)) || a.localeCompare(b))) {
-      const b = boxes.get(id)!
-      for (let i = 0; i < 1000; i++) {
-        const hit = placed.find((o) => b.x < o.x + o.w + GAP_Y && o.x < b.x + b.w + GAP_Y && b.y < o.y + o.h + GAP_Y && o.y < b.y + b.h + GAP_Y)
-        if (!hit) break
-        moveTree(id, hit.y + hit.h + GAP_Y - b.y)
-      }
-      placed.push(b)
+    const byComp = new Map<string, string[]>()
+    for (const id of ids) {
+      const r = findComp(id)
+      if (!byComp.has(r)) byComp.set(r, [])
+      byComp.get(r)!.push(id)
     }
+    for (const group of byComp.values()) {
+      const placed = group.filter((id) => offsets[id]).map((id) => boxes.get(id)!)
+      for (const id of group.filter((id) => !offsets[id]).sort(cmpId)) {
+        const b = boxes.get(id)!
+        for (let i = 0; i < 1000; i++) {
+          const hit = placed.find((o) => hits(b, o))
+          if (!hit) break
+          moveTree(id, hit.y + hit.h + GAP_Y - b.y)
+        }
+        placed.push(b)
+      }
+    }
+  }
+
+  // 2. Cross-component collisions: keep every component intact and push overlapping components
+  // down so an automatically expanding graph never overlaps existing nodes or subgraphs.
+  const compList = [...compMap.values()].map((ids) => {
+    const sortedIds = [...ids].sort(cmpId)
+    const compBoxes = ids.map((id) => boxes.get(id)!)
+    const pinned = ids.some((id) => Boolean(offsets[id]))
+    const minY = Math.min(...compBoxes.map((b) => b.y))
+    const minX = Math.min(...compBoxes.map((b) => b.x))
+    return { ids, firstId: sortedIds[0], pinned, minY, minX }
+  })
+  compList.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    if (a.pinned) return a.minY - b.minY || a.minX - b.minX || cmpId(a.firstId, b.firstId)
+    return cmpId(a.firstId, b.firstId)
+  })
+  const placedBoxes: Box[] = []
+  for (const comp of compList) {
+    const compBoxes = comp.ids.map((id) => boxes.get(id)!)
+    for (let i = 0; i < 1000; i++) {
+      let dy = 0
+      for (const b of compBoxes) {
+        for (const o of placedBoxes) {
+          if (hits(b, o)) dy = Math.max(dy, o.y + o.h + GAP_Y - b.y)
+        }
+      }
+      if (dy <= 0) break
+      for (const b of compBoxes) b.y += dy
+    }
+    placedBoxes.push(...compBoxes)
   }
   const lines = routedLines(l.links, boxes, g)
   let w = 0, h = 0
