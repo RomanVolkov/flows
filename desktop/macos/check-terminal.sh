@@ -92,3 +92,10 @@ wait_ready "$work/ws.ready"
 FLOWS_WORKSPACE_PROBE_EXE="$probe" FLOWS_WORKSPACE_SOCKET="$work/ws.sock" FLOWS_WORKSPACE_SESSION="probe" \
     "$(dirname "$probe")/flows-workspace-tests"
 stop_host
+
+# 5. Native drag-and-drop, drop highlight, Finder paste, and non-owner drop rejection.
+"$probe" host "$work/drag.sock" python3 "$fixture" --dragdrop "$work/drag.ready" &
+host=$!
+wait_ready "$work/drag.ready"
+FLOWS_TERMINAL_MODE=dragdrop "$probe" window "$work/drag.sock"
+stop_host

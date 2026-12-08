@@ -106,10 +106,13 @@ static double percentileMs(NSArray<NSNumber *> *sorted, double p) {
 @property(nonatomic, strong, nullable) NSMutableArray<NSNumber *> *scrollbarOffsetHistory;
 @property(nonatomic, strong, nullable) CADisplayLink *displayLink;
 @property(nonatomic, strong, nullable) CALayer *observedLayer;
+@property(nonatomic) BOOL dropHighlighted;
 - (void)recordRenderSubmission;
 - (void)handleScrollbarUpdate:(ghostty_action_scrollbar_s)sb;
 - (void)handleTitleUpdate:(NSString *)title;
 - (BOOL)pasteText:(NSString *)text;
+- (BOOL)canAcceptDrag:(id<NSDraggingInfo>)sender;
+- (void)setDropHighlighted:(BOOL)highlighted;
 @end
 
 @interface FlowsGhosttyRuntime ()
@@ -268,6 +271,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
         _ctlListenFd = -1;
         _ctlConnFd = -1;
         _ctlBuffer = [NSMutableData data];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString]];
     }
     return self;
 }
@@ -534,6 +538,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 }
 
 - (void)detach {
+    [self setDropHighlighted:NO];
     [self stopRenderMetrics];
     if (self.ctlConnFd >= 0) {
         if (self.ready) {
@@ -865,6 +870,77 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 - (void)paste:(id)sender {
     (void)sender;
     [self pasteFromPasteboard:NSPasteboard.generalPasteboard];
+}
+
+- (BOOL)canAcceptDrag:(id<NSDraggingInfo>)sender {
+    if (!self.surface || !self.inputOwner) return NO;
+    NSArray<NSPasteboardType> *types = sender.draggingPasteboard.types;
+    return [types containsObject:NSPasteboardTypeFileURL] ||
+           [types containsObject:NSPasteboardTypeString];
+}
+
+- (void)setDropHighlighted:(BOOL)highlighted {
+    if (_dropHighlighted == highlighted) return;
+    _dropHighlighted = highlighted;
+    CALayer *layer = self.layer;
+    if (!layer) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (highlighted) {
+        __block CGColorRef borderColor = NULL;
+        [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+            borderColor = CGColorRetain([NSColor.controlAccentColor colorWithAlphaComponent:0.85].CGColor);
+        }];
+        layer.borderWidth = 2.0;
+        layer.borderColor = borderColor;
+        if (borderColor) CGColorRelease(borderColor);
+    } else {
+        layer.borderWidth = 0.0;
+        layer.borderColor = NULL;
+    }
+    [CATransaction commit];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    BOOL accepted = [self canAcceptDrag:sender];
+    [self setDropHighlighted:accepted];
+    return accepted ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    BOOL accepted = [self canAcceptDrag:sender];
+    [self setDropHighlighted:accepted];
+    return accepted ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setDropHighlighted:NO];
+}
+
+- (void)concludeDragOperation:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setDropHighlighted:NO];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    [self setDropHighlighted:NO];
+    if (![self canAcceptDrag:sender]) return NO;
+    NSString *text = [TerminalView pasteTextFromPasteboard:sender.draggingPasteboard];
+    if (text.length == 0) return NO;
+    if (self.window) {
+        [NSApp activate];
+        [self.window makeKeyAndOrderFront:nil];
+        [self.window makeFirstResponder:self];
+    }
+    __weak typeof(self) weakSelf = self;
+    ghostty_surface_t targetSurface = self.surface;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        TerminalView *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.surface != targetSurface || !strongSelf.inputOwner) return;
+        [strongSelf pasteText:text];
+    });
+    return YES;
 }
 
 - (void)updatePointer:(NSEvent *)event {

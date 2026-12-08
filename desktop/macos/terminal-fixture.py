@@ -60,6 +60,35 @@ def run_bench(ready_path):
         time.sleep(1)
 
 
+def run_dragdrop(ready_path):
+    tty.setraw(0)
+    send("\x1b[?2004h\x1b[2J\x1b[HDRAGDROP-READY\r\n")
+    with open(ready_path, "w") as ready:
+        ready.write(str(os.getpid()))
+    buf = bytearray()
+    expected_files = b"\x1b[200~/tmp/Screenshot\\ \\(1\\).png /tmp/notes.md\x1b[201~"
+    expected_text = b"\x1b[200~hello (raw) $HOME\x1b[201~"
+    expected_paste = b"\x1b[200~/tmp/pasted\\ file.png\x1b[201~"
+    forbidden = b"non-owner-drop"
+    while True:
+        chunk = os.read(0, 512)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if forbidden in buf:
+            send("unexpected-input\r\n")
+            buf.clear()
+        if expected_files in buf:
+            send("drop-files-ok\r\n")
+            buf = bytearray(buf.replace(expected_files, b"", 1))
+        if expected_text in buf:
+            send("drop-text-ok\r\n")
+            buf = bytearray(buf.replace(expected_text, b"", 1))
+        if expected_paste in buf:
+            send("paste-file-ok\r\n")
+            buf = bytearray(buf.replace(expected_paste, b"", 1))
+
+
 if len(sys.argv) >= 3 and sys.argv[1] == "--scrollback":
     run_scrollback(sys.argv[2])
     sys.exit(0)
@@ -68,6 +97,9 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--ownership":
     sys.exit(0)
 if len(sys.argv) >= 3 and sys.argv[1] == "--bench":
     run_bench(sys.argv[2])
+    sys.exit(0)
+if len(sys.argv) >= 3 and sys.argv[1] == "--dragdrop":
+    run_dragdrop(sys.argv[2])
     sys.exit(0)
 
 

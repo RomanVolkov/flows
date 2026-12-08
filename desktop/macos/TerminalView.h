@@ -30,7 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)shutdown;
 @end
 
-@interface TerminalView : NSView <NSTextInputClient>
+@interface TerminalView : NSView <NSTextInputClient, NSDraggingDestination>
 @property(nonatomic) ghostty_surface_t _Nullable surface;
 @property(nonatomic, readonly) BOOL ready;
 @property(nonatomic, readonly) BOOL inputOwner;

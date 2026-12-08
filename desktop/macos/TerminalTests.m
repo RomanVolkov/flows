@@ -4,6 +4,39 @@
 
 static int gRunStatus = 0;
 
+@interface MockDraggingInfo : NSObject <NSDraggingInfo>
+@property(nonatomic, strong) NSPasteboard *mockPasteboard;
+@property(nonatomic, strong, nullable) NSWindow *mockWindow;
+@property NSDraggingFormation draggingFormation;
+@property BOOL animatesToDestination;
+@property NSInteger numberOfValidItemsForDrop;
+@end
+
+@implementation MockDraggingInfo
+- (NSWindow *)draggingDestinationWindow { return self.mockWindow; }
+- (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy; }
+- (NSPoint)draggingLocation { return NSMakePoint(40, 40); }
+- (NSPoint)draggedImageLocation { return NSMakePoint(40, 40); }
+- (NSImage *)draggedImage { return nil; }
+- (NSPasteboard *)draggingPasteboard { return self.mockPasteboard; }
+- (id)draggingSource { return nil; }
+- (NSInteger)draggingSequenceNumber { return 1; }
+- (void)slideDraggedImageTo:(NSPoint)screenPoint { (void)screenPoint; }
+- (NSArray<NSString *> *)namesOfPromisedFilesDroppedAtDestination:(NSURL *)dropDestination {
+    (void)dropDestination;
+    return @[];
+}
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)enumOpts
+                                  forView:(NSView *)view
+                                  classes:(NSArray<Class> *)classArray
+                            searchOptions:(NSDictionary<NSPasteboardReadingOptionKey, id> *)searchOptions
+                               usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
+    (void)enumOpts; (void)view; (void)classArray; (void)searchOptions; (void)block;
+}
+- (NSSpringLoadingHighlight)springLoadingHighlight { return NSSpringLoadingHighlightNone; }
+- (void)resetSpringLoading {}
+@end
+
 @interface ProbeApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, copy) NSString *probeExecutable;
 @property(nonatomic, copy) NSString *socketPath;
@@ -95,6 +128,8 @@ static int gRunStatus = 0;
         [self runScrolledLateAttachTest];
     } else if ([mode isEqualToString:@"ownership"]) {
         [self runOwnershipAndReconnectTest];
+    } else if ([mode isEqualToString:@"dragdrop"]) {
+        [self runDragDropTest];
     } else if ([mode isEqualToString:@"bench"]) {
         [self runScrollBenchmark];
     } else {
@@ -315,6 +350,185 @@ static int gRunStatus = 0;
                 fprintf(stdout, "Verified ownership gating, claim_input transfer, and reconnect history\n");
                 [timer invalidate];
                 [self finishWithStatus:0];
+            }
+        }
+    }];
+}
+
+- (void)runDragDropTest {
+    NSWindow *w1 = nil;
+    TerminalView *v1 = [self openWindowWithFrame:NSMakeRect(0, 0, 760, 440)
+                                        clientID:@"drag-owner"
+                                        fontSize:0
+                                        activate:YES
+                                          window:&w1];
+    if (!v1) return;
+
+    __block NSWindow *w2 = nil;
+    __block TerminalView *v2 = nil;
+    __block int step = 0;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:12];
+
+    [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        if (deadline.timeIntervalSinceNow <= 0) {
+            fprintf(stderr, "Drag-drop test timed out at step %d. Screen:\n%s\n",
+                step, [v1 readScreenText].UTF8String);
+            [timer invalidate];
+            [self finishWithStatus:1];
+            return;
+        }
+        if (step == 0 && v1.ready && v1.inputOwner && [[v1 readScreenText] containsString:@"DRAGDROP-READY"]) {
+            step = 1;
+            v2 = [self openWindowWithFrame:NSMakeRect(40, 40, 760, 440)
+                                  clientID:@"drag-viewer"
+                                  fontSize:0
+                                  activate:NO
+                                    window:&w2];
+        } else if (step == 1 && v2.ready && !v2.inputOwner && [v2.ownerID isEqualToString:@"drag-owner"]) {
+            BOOL ok = YES;
+            NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+            MockDraggingInfo *drag = [[MockDraggingInfo alloc] init];
+            drag.mockPasteboard = pb;
+            drag.mockWindow = w1;
+            @try {
+                // 1. Verify Metal layer-hosting was not broken.
+                if (!v1.layer) {
+                    fprintf(stderr, "FAIL dragdrop: v1.layer is nil\n");
+                    ok = NO;
+                }
+
+                // 2. Unsupported pasteboard type must be rejected without highlight.
+                [pb clearContents];
+                [pb setData:[@"x" dataUsingEncoding:NSUTF8StringEncoding] forType:@"dev.flows.unsupported"];
+                if ([v1 draggingEntered:drag] != NSDragOperationNone || v1.layer.borderWidth != 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: unsupported type should be rejected without highlight\n");
+                    ok = NO;
+                }
+                if ([v1 performDragOperation:drag]) {
+                    fprintf(stderr, "FAIL dragdrop: unsupported type performDragOperation should return NO\n");
+                    ok = NO;
+                }
+
+                // 3. Hover enter/update/exit toggles border highlight.
+                [pb clearContents];
+                NSURL *u1 = [NSURL fileURLWithPath:@"/tmp/Screenshot (1).png"];
+                NSURL *u2 = [NSURL fileURLWithPath:@"/tmp/notes.md"];
+                [pb writeObjects:@[u1, u2]];
+                if ([v1 draggingEntered:drag] != NSDragOperationCopy || v1.layer.borderWidth <= 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: valid draggingEntered should return Copy and highlight\n");
+                    ok = NO;
+                }
+                if ([v1 draggingUpdated:drag] != NSDragOperationCopy || v1.layer.borderWidth <= 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: valid draggingUpdated should return Copy and keep highlight\n");
+                    ok = NO;
+                }
+                [v1 draggingExited:drag];
+                if (v1.layer.borderWidth != 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: draggingExited should clear highlight\n");
+                    ok = NO;
+                }
+
+                // 4. Non-owner view rejects drag enter and drop without highlight or PTY output.
+                NSPasteboard *nonOwnerPb = [NSPasteboard pasteboardWithUniqueName];
+                @try {
+                    [nonOwnerPb clearContents];
+                    [nonOwnerPb writeObjects:@[[NSURL fileURLWithPath:@"/tmp/non-owner-drop.txt"]]];
+                    MockDraggingInfo *v2Drag = [[MockDraggingInfo alloc] init];
+                    v2Drag.mockPasteboard = nonOwnerPb;
+                    v2Drag.mockWindow = w2;
+                    if ([v2 draggingEntered:v2Drag] != NSDragOperationNone || v2.layer.borderWidth != 0.0) {
+                        fprintf(stderr, "FAIL dragdrop: non-owner draggingEntered must return None\n");
+                        ok = NO;
+                    }
+                    if ([v2 performDragOperation:v2Drag]) {
+                        fprintf(stderr, "FAIL dragdrop: non-owner performDragOperation must return NO\n");
+                        ok = NO;
+                    }
+                } @finally {
+                    [nonOwnerPb releaseGlobally];
+                }
+
+                // 5. Multi-file drop on unfocused owner focuses view, clears highlight, and sends escaped paths.
+                [w1 makeFirstResponder:nil];
+                if ([v1 draggingEntered:drag] != NSDragOperationCopy || v1.layer.borderWidth <= 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: re-enter highlight failed\n");
+                    ok = NO;
+                }
+                if (![v1 performDragOperation:drag]) {
+                    fprintf(stderr, "FAIL dragdrop: multi-file performDragOperation returned NO\n");
+                    ok = NO;
+                }
+                if (v1.layer.borderWidth != 0.0) {
+                    fprintf(stderr, "FAIL dragdrop: performDragOperation did not clear highlight\n");
+                    ok = NO;
+                }
+                if (w1.firstResponder != v1) {
+                    fprintf(stderr, "FAIL dragdrop: performDragOperation did not make TerminalView firstResponder\n");
+                    ok = NO;
+                }
+
+                // 6. Plain-text drop delivers text verbatim (not shell-escaped).
+                [pb clearContents];
+                [pb setString:@"hello (raw) $HOME" forType:NSPasteboardTypeString];
+                if (![v1 performDragOperation:drag]) {
+                    fprintf(stderr, "FAIL dragdrop: plain-text performDragOperation returned NO\n");
+                    ok = NO;
+                }
+
+                // 7. Finder Cmd+V file paste via pasteFromPasteboard:.
+                [pb clearContents];
+                [pb writeObjects:@[[NSURL fileURLWithPath:@"/tmp/pasted file.png"]]];
+                if (![v1 pasteFromPasteboard:pb]) {
+                    fprintf(stderr, "FAIL dragdrop: pasteFromPasteboard returned NO\n");
+                    ok = NO;
+                }
+            } @finally {
+                [pb releaseGlobally];
+            }
+            if (!ok) {
+                [timer invalidate];
+                [self finishWithStatus:1];
+                return;
+            }
+            step = 2;
+        } else if (step == 2) {
+            NSString *screen = [v1 readScreenText];
+            if ([screen containsString:@"unexpected-input"]) {
+                fprintf(stderr, "FAIL dragdrop: non-owner input leaked to PTY!\n");
+                [timer invalidate];
+                [self finishWithStatus:1];
+                return;
+            }
+            if ([screen containsString:@"drop-files-ok"] &&
+                [screen containsString:@"drop-text-ok"] &&
+                [screen containsString:@"paste-file-ok"]) {
+                // 8. Detach while drop-highlighted clears borderWidth.
+                NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+                BOOL detachOk = YES;
+                @try {
+                    [pb clearContents];
+                    [pb writeObjects:@[[NSURL fileURLWithPath:@"/tmp/detach-check.txt"]]];
+                    MockDraggingInfo *drag = [[MockDraggingInfo alloc] init];
+                    drag.mockPasteboard = pb;
+                    drag.mockWindow = w1;
+                    if ([v1 draggingEntered:drag] != NSDragOperationCopy || v1.layer.borderWidth <= 0.0) {
+                        fprintf(stderr, "FAIL dragdrop: pre-detach highlight failed\n");
+                        detachOk = NO;
+                    }
+                    CALayer *layerBeforeDetach = v1.layer;
+                    [v1 detach];
+                    if (layerBeforeDetach.borderWidth != 0.0) {
+                        fprintf(stderr, "FAIL dragdrop: detach did not clear highlight\n");
+                        detachOk = NO;
+                    }
+                } @finally {
+                    [pb releaseGlobally];
+                }
+                if (detachOk) {
+                    fprintf(stdout, "Verified drag-and-drop, drop highlight, Finder paste, and non-owner rejection\n");
+                }
+                [timer invalidate];
+                [self finishWithStatus:(detachOk ? 0 : 1)];
             }
         }
     }];
