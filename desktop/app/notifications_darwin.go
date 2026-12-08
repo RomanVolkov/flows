@@ -3,7 +3,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework Foundation -framework UserNotifications
+#cgo LDFLAGS: -framework Foundation -framework AppKit -framework UserNotifications
 #include <stdlib.h>
 void flows_notifications_request_permission(void);
 void flows_notifications_show(const char *title, const char *body, const char *deep_link, int sound);

@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,10 +16,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/romanvolkov/flows/desktop/update"
 	"github.com/romanvolkov/flows/internal/builtin"
 	"github.com/romanvolkov/flows/internal/client"
 	"github.com/romanvolkov/flows/internal/command"
@@ -50,6 +53,7 @@ type App struct {
 	notificationMu      sync.Mutex
 	notifications       map[string]struct{}
 	notificationsSeeded bool
+	cancelUpdates       context.CancelFunc
 }
 
 func (a *App) Version() string { return command.Version }
@@ -207,9 +211,30 @@ func (a *App) startup(ctx context.Context) {
 	if err == nil && settings.Notifications.Enabled && settings.Notifications.DesktopAlerts {
 		requestDesktopNotificationPermission()
 	}
+	updateCtx, cancelUpdates := context.WithCancel(ctx)
+	a.cancelUpdates = cancelUpdates
+	checker := update.NewChecker(update.Config{
+		CurrentVersion: command.Version,
+		StatePath:      filepath.Join(a.home.Cache, "update-check.json"),
+		MiddayMinute:   -1,
+		OnUpdate: func(rel update.Release) bool {
+			settings, err := config.LoadSettings(a.home.Settings())
+			if err != nil || !settings.Notifications.Enabled || !settings.Notifications.DesktopAlerts {
+				return false
+			}
+			title := "Flows " + rel.Tag + " available"
+			body := fmt.Sprintf("You are on v%s. Click to view the release on GitHub.", strings.TrimPrefix(command.Version, "v"))
+			showDesktopNotification(title, body, rel.URL, settings.Notifications.Sound)
+			return true
+		},
+	})
+	go checker.Run(updateCtx)
 }
 
 func (a *App) shutdown(context.Context) {
+	if a.cancelUpdates != nil {
+		a.cancelUpdates()
+	}
 	a.nativeTerminals.Range(func(key, _ any) bool {
 		if id, ok := key.(string); ok {
 			a.Detach(id)
