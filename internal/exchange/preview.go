@@ -14,8 +14,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/romanvolkov/flows/internal/command"
 	"github.com/romanvolkov/flows/internal/library"
 	"github.com/romanvolkov/flows/internal/paths"
+	"github.com/romanvolkov/flows/internal/workflow"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -162,13 +165,24 @@ func PreviewBundle(home paths.Home, sourcePath string) (BundlePreview, error) {
 			break
 		}
 	}
+	if !buildRequired {
+		for path, content := range payloads {
+			if strings.HasPrefix(path, "packages/workflows/") && (strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")) {
+				def, _ := workflow.ParseBytes(path, content)
+				if def != nil && def.Schema == "flows/v2" && def.Actions != nil {
+					buildRequired = true
+					break
+				}
+			}
+		}
+	}
 
 	return BundlePreview{
 		SourcePath:       sourcePath,
 		Manifest:         manifest,
 		Status:           status,
 		BuildRequired:    buildRequired,
-		EngineCompatible: strings.Contains(manifest.EngineCompatibility, "1."),
+		EngineCompatible: engineCompatible(command.Version, manifest.EngineCompatibility),
 		CredentialGaps:   manifest.ExternalPrerequisites.ProviderAccounts,
 		payloads:         payloads, executables: executables,
 	}, nil
@@ -258,4 +272,21 @@ func readUnpackedBundle(dir string, executables map[string]bool) (map[string][]b
 		return nil
 	})
 	return out, err
+}
+
+func engineCompatible(version, bounds string) bool {
+	if version == "dev" {
+		version = actionsEngineVersion
+	}
+	version = "v" + strings.TrimPrefix(version, "v")
+	if !semver.IsValid(version) {
+		return false
+	}
+	fields := strings.Fields(bounds)
+	if len(fields) != 2 || !strings.HasPrefix(fields[0], ">=") || !strings.HasPrefix(fields[1], "<") {
+		return false
+	}
+	minimum, maximum := "v"+fields[0][2:], "v"+fields[1][1:]
+	return semver.IsValid(minimum) && semver.IsValid(maximum) &&
+		semver.Compare(version, minimum) >= 0 && semver.Compare(version, maximum) < 0
 }

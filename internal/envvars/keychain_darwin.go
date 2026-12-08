@@ -83,7 +83,7 @@ func keychainSave(service, name, value string) error {
 		ptr = (*C.uchar)(unsafe.Pointer(&bytes[0]))
 	}
 	if status := C.flows_keychain_save(svc, acct, ptr, C.long(len(bytes))); status != 0 {
-		return fmt.Errorf("Keychain status %d", int(status))
+		return fmt.Errorf("could not save Keychain entry (status %d)", int(status))
 	}
 	return nil
 }
@@ -95,7 +95,7 @@ func keychainGet(service, name string) (string, error) {
 	var ptr *C.uchar
 	var length C.long
 	if status := C.flows_keychain_get(svc, acct, &ptr, &length); status != 0 {
-		return "", fmt.Errorf("Keychain status %d", int(status))
+		return "", fmt.Errorf("could not read Keychain entry (status %d)", int(status))
 	}
 	defer C.flows_keychain_free(unsafe.Pointer(ptr))
 	return string(C.GoBytes(unsafe.Pointer(ptr), C.int(length))), nil
@@ -106,7 +106,7 @@ func keychainDelete(service, name string) error {
 	defer C.free(unsafe.Pointer(svc))
 	defer C.free(unsafe.Pointer(acct))
 	if status := C.flows_keychain_delete(svc, acct); status != 0 {
-		return fmt.Errorf("Keychain status %d", int(status))
+		return fmt.Errorf("could not delete Keychain entry (status %d)", int(status))
 	}
 	return nil
 }

@@ -19,5 +19,9 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/flows"
 install -d -m 700 "$config" "$config/spec"
 mkdir -p "$config/spec/v1"
 cp -R "$app/Contents/Resources/spec/v1/." "$config/spec/v1/"
+if [ -d "$app/Contents/Resources/spec/v2" ]; then
+  mkdir -p "$config/spec/v2"
+  cp -R "$app/Contents/Resources/spec/v2/." "$config/spec/v2/"
+fi
 "$cli" install-bundled
 "$app/Contents/MacOS/flowsd" register --restart

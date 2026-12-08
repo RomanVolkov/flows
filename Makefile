@@ -102,6 +102,9 @@ install-spec:
 	@cp schema/tool-v1.json "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v1/tool.schema.json"
 	@mkdir -p "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v1/sdk/go"
 	@cp -R sdk/go/* "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v1/sdk/go/"
+	@mkdir -p "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v2"
+	@cp -R spec/v2/* "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v2/"
+	@cp schema/workflow-v2.json "$${XDG_CONFIG_HOME:-$$HOME/.config}/flows/spec/v2/workflow.schema.json"
 
 include build/macos.mk
 

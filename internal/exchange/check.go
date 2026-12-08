@@ -18,6 +18,9 @@ func CheckBundle(ctx context.Context, home paths.Home, path string) (BundlePrevi
 	if err != nil {
 		return prev, nil, err
 	}
+	if !prev.EngineCompatible {
+		return prev, nil, fmt.Errorf("incompatible bundle: %s", prev.Manifest.EngineCompatibility)
+	}
 	dir, err := os.MkdirTemp("", "flows-import-")
 	if err != nil {
 		return prev, nil, err

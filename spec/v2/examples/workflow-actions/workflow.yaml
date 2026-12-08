@@ -1,0 +1,19 @@
+schema: flows/v2
+id: workflow-actions
+version: 1.0.0
+description: Format a message using a workflow-owned Go action.
+actions:
+  module: ./actions
+nodes:
+  message:
+    uses: core.command
+    with:
+      command: printf
+      args: ["%s", "hello flows"]
+  format:
+    uses: local.format
+    needs: [message]
+    with:
+      text: ${{ nodes.message.outputs.stdout }}
+outputs:
+  summary: ${{ nodes.format.outputs.summary }}

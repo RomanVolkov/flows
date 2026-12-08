@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/romanvolkov/flows/internal/catalog"
 	"github.com/romanvolkov/flows/internal/client"
+	"github.com/romanvolkov/flows/internal/exchange"
 	"github.com/romanvolkov/flows/internal/localapi"
 	"github.com/romanvolkov/flows/internal/paths"
 	"github.com/romanvolkov/flows/internal/plugin"
@@ -209,4 +211,120 @@ esac
 		t.Fatalf("restart did not preserve the interrupted run: %+v", got)
 	}
 
+}
+
+func TestArchiveRunsWorkflowActionsWithBundledSDK(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "flows-actions-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("FLOWS_HOME", filepath.Join(dir, "home"))
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOWORK", filepath.Join(dir, "missing.go.work"))
+	home, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := catalog.NewRegistry()
+	if err := reg.RegisterBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "actions.flows")
+	_, err = exchange.Export("../spec/v2/examples/workflow-actions", archive, exchange.ExportOptions{
+		Catalog: reg, SDKDir: "../sdk/go",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- localapi.Run(ctx, home, "integration") }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	api := client.New(home.Socket())
+	defer api.Close()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	wait := func(check func() bool) {
+		t.Helper()
+		for !check() {
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for workflow actions")
+			case <-ticker.C:
+			}
+		}
+	}
+	wait(func() bool { _, err := api.Health(ctx); return err == nil })
+	if _, err := exchange.ImportBundle(ctx, home, archive, exchange.BundleImportOptions{DeferToolPreparation: true}); err != nil {
+		t.Fatal(err)
+	}
+	readyDigest := func(previous string) string {
+		t.Helper()
+		var digest string
+		wait(func() bool {
+			var result struct{ Workflows []struct{ ID, Digest string } }
+			if err := api.JSON(ctx, http.MethodGet, "/v1/workflows", "", &result); err != nil {
+				return false
+			}
+			for _, wf := range result.Workflows {
+				if wf.ID == "workflow-actions" {
+					digest = wf.Digest
+				}
+			}
+			return digest != "" && digest != previous
+		})
+		return digest
+	}
+	runWorkflow := func(endpoint, body, want string) store.WorkflowRun {
+		t.Helper()
+		var run store.WorkflowRun
+		wait(func() bool {
+			err := api.JSON(ctx, http.MethodPost, endpoint, body, &run)
+			return err == nil && (run.Status == store.Succeeded || run.Status == store.Failed)
+		})
+		if run.Status != store.Succeeded || string(run.Outputs) != want {
+			t.Fatalf("unexpected workflow result %s: %s", run.Status, run.Outputs)
+		}
+		return run
+	}
+	launch := func(id, digest, want string) store.WorkflowRun {
+		t.Helper()
+		body := fmt.Sprintf(`{"workflow_id":"workflow-actions","request_id":%q,"expected_digest":%q}`, id, digest)
+		return runWorkflow("/v1/workflows/run", body, want)
+	}
+	digest := readyDigest("")
+	run := launch("actions", digest, `{"summary":"HELLO FLOWS"}`)
+
+	// Replace only action source, preserving the workflow version and contract.
+	replacement := filepath.Join(dir, "replacement")
+	if err := os.CopyFS(replacement, os.DirFS("../spec/v2/examples/workflow-actions")); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(replacement, "actions", "main.go")
+	code, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte(strings.ReplaceAll(string(code), "ToUpper", "ToLower")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive = filepath.Join(dir, "replacement.flows")
+	if _, err := exchange.Export(replacement, archive, exchange.ExportOptions{Catalog: reg, SDKDir: "../sdk/go"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exchange.ImportBundle(ctx, home, archive, exchange.BundleImportOptions{DeferToolPreparation: true, AllowOverwrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	launch("replacement", readyDigest(digest), `{"summary":"hello flows"}`)
+	retry := fmt.Sprintf(`{"request_id":"actions-retry","prior_run_id":%q}`, run.RunID)
+	runWorkflow("/v1/workflows/retry", retry, `{"summary":"HELLO FLOWS"}`)
+	if _, err := os.Stat(filepath.Join(home.Tools(), "local")); !os.IsNotExist(err) {
+		t.Fatal("workflow import created a shared local tool")
+	}
 }

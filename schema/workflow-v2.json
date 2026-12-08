@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flows.dev/schema/workflow-v2.json",
+  "title": "Flows Workflow Definition v2",
+  "type": "object",
+  "required": ["schema", "id", "version", "nodes"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "type": "string", "const": "flows/v2" },
+    "actions": { "type": "object", "required": ["module"], "additionalProperties": false, "properties": { "module": { "type": "string", "minLength": 1 } } },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "description": "Shown when selecting the workflow to run." },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["string", "number", "integer", "boolean", "array", "object"] },
+          "required": { "type": "boolean" },
+          "default": {},
+          "description": { "type": "string" },
+          "placeholder": { "type": "string" },
+          "enum": { "type": "array", "minItems": 1, "uniqueItems": true },
+          "control": { "type": "string", "enum": ["text", "multiline", "number", "toggle", "segmented", "select", "folder", "array", "repos"] }
+        }
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "nodes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "timeout": {
+              "type": "string",
+              "pattern": "^\\+?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$",
+              "description": "Positive Go duration for one plugin invocation, for example 5m or 500ms. Defaults to the operation timeout, then 60s."
+            },
+          "uses": { "type": "string" },
+          "workflow": { "type": "string" },
+          "when": { "type": "string" },
+          "needs": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "for_each": {
+            "type": "object",
+            "required": ["items", "key"],
+            "properties": {
+              "items": { "type": "string" },
+              "key": { "type": "string" }
+            }
+          },
+          "repeat": {
+            "type": "object",
+            "required": ["max"],
+            "properties": {
+              "max": { "type": "integer", "minimum": 1 },
+              "until": { "type": "string" }
+            }
+          },
+          "watch": {
+            "type": "object",
+            "required": ["interval", "deadline", "until"],
+            "properties": {
+              "interval": { "type": "string" },
+              "deadline": { "type": "string" },
+              "until": { "type": "string" },
+              "cursor": { "type": "string" }
+            }
+          },
+          "with": { "type": "object" },
+          "outputs": { "type": "object" }
+        }
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

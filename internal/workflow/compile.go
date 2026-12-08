@@ -103,8 +103,8 @@ func TypeCheck(def *Definition) (*CompiledWorkflow, []Diagnostic) {
 		})
 	}
 
-	if def.Schema != "flows/v1" {
-		addErr("schema", "unsupported_schema", fmt.Sprintf("unsupported schema %q (expected flows/v1)", def.Schema))
+	if def.Schema != "flows/v1" && def.Schema != "flows/v2" {
+		addErr("schema", "unsupported_schema", fmt.Sprintf("unsupported schema %q (expected flows/v1 or flows/v2)", def.Schema))
 	}
 	if !identRe.MatchString(def.ID) {
 		addErr("id", "invalid_identifier", fmt.Sprintf("invalid workflow id %q", def.ID))
@@ -293,16 +293,21 @@ func resolveCatalog(cw *CompiledWorkflow, reg *catalog.Registry, loader Relative
 		})
 	}
 
+	describe, err := def.operationResolver(reg)
+	if err != nil {
+		addErr("actions.module", "invalid_actions", err.Error())
+		return diags
+	}
 	for _, nodeID := range def.NodeOrder {
 		ns := def.Nodes[nodeID]
 		prefix := "nodes." + nodeID
 		if ns.Uses != "" {
-			if reg == nil {
+			if reg == nil && !def.IsPrivateOperation(ns.Uses) {
 				continue
 			}
-			op, _, err := reg.Describe(ns.Uses)
+			op, err := describe(ns.Uses)
 			if err != nil {
-				addErr(prefix+".uses", "unknown_operation", fmt.Sprintf("operation %q not found in catalog", ns.Uses))
+				addErr(prefix+".uses", "unknown_operation", err.Error())
 				continue
 			}
 			if ns.Timeout != 0 && op.ExecutionKind != catalog.ExecPlugin {

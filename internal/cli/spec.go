@@ -30,46 +30,60 @@ func SpecShow(home paths.Home, topic string) ([]byte, error) {
 		file = filepath.Join(base, "authoring.md")
 	case "protocol":
 		file = filepath.Join(base, "protocol.md")
+	case "workflow-v2":
+		file = filepath.Join(SpecPath(home, "2"), "workflow.schema.json")
+	case "authoring-v2":
+		file = filepath.Join(SpecPath(home, "2"), "authoring.md")
 	case "workflow":
 		file = filepath.Join(base, "workflow.schema.json")
 	case "tool":
 		file = filepath.Join(base, "tool.schema.json")
 	default:
-		return nil, fmt.Errorf("unknown spec topic %q (expected authoring, protocol, workflow, or tool)", topic)
+		return nil, fmt.Errorf("unknown spec topic %q (expected authoring, authoring-v2, protocol, workflow, workflow-v2, or tool)", topic)
 	}
 	return os.ReadFile(file)
 }
 
-// InstallSpec atomically stages the v1 authoring guide, protocol docs, JSON schemas,
-// examples, and Go SDK into home.Spec()/v1 for offline use.
+// InstallSpec stages the versioned authoring specs and the shared Go SDK for offline use.
 func InstallSpec(home paths.Home, repoRoot string) error {
 	if err := home.Init(); err != nil {
 		return err
 	}
-	target := SpecPath(home, SpecVersion)
+	for _, version := range []string{"1", "2"} {
+		if err := installSpecVersion(home, repoRoot, version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installSpecVersion(home paths.Home, repoRoot, version string) error {
+	target := SpecPath(home, version)
 	stage := target + ".staging"
 	_ = os.RemoveAll(stage)
 	if err := os.MkdirAll(stage, 0700); err != nil {
 		return err
 	}
 
-	if err := copyDir(filepath.Join(repoRoot, "spec", "v1"), stage); err != nil {
+	if err := copyDir(filepath.Join(repoRoot, "spec", "v"+version), stage); err != nil {
 		_ = os.RemoveAll(stage)
 		return err
 	}
-	if err := copyFile(filepath.Join(repoRoot, "schema", "workflow-v1.json"), filepath.Join(stage, "workflow.schema.json")); err != nil {
+	if err := copyFile(filepath.Join(repoRoot, "schema", "workflow-v"+version+".json"), filepath.Join(stage, "workflow.schema.json")); err != nil {
 		_ = os.RemoveAll(stage)
 		return err
 	}
-	if err := copyFile(filepath.Join(repoRoot, "schema", "tool-v1.json"), filepath.Join(stage, "tool.schema.json")); err != nil {
-		_ = os.RemoveAll(stage)
-		return err
-	}
-	if err := copyDir(filepath.Join(repoRoot, "sdk", "go"), filepath.Join(stage, "sdk", "go")); err != nil {
-		_ = os.RemoveAll(stage)
-		return err
-	}
+	if version == "1" {
+		if err := copyFile(filepath.Join(repoRoot, "schema", "tool-v1.json"), filepath.Join(stage, "tool.schema.json")); err != nil {
+			_ = os.RemoveAll(stage)
+			return err
+		}
+		if err := copyDir(filepath.Join(repoRoot, "sdk", "go"), filepath.Join(stage, "sdk", "go")); err != nil {
+			_ = os.RemoveAll(stage)
+			return err
+		}
 
+	}
 	_ = os.RemoveAll(target)
 	return os.Rename(stage, target)
 }

@@ -145,7 +145,7 @@ func Preview(home paths.Home, sourceDir string) (PreviewResult, error) {
 		res.TargetDir = filepath.Join(home.Workflows(), def.ID)
 		deps := make(map[string]bool)
 		for _, ns := range def.Nodes {
-			if ns.Uses != "" {
+			if ns.Uses != "" && !def.IsPrivateOperation(ns.Uses) {
 				deps[ns.Uses] = true
 			}
 			if ns.Workflow != "" {

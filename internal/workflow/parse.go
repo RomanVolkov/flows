@@ -102,6 +102,7 @@ type NodeSpec struct {
 
 // Definition is the parsed workflow definition with preserved syntax tree and AST locations.
 type Definition struct {
+	Actions     *ActionsSpec         `json:"actions,omitempty"`
 	Description string               `json:"description,omitempty"`
 	File        string               `json:"file"`
 	Schema      string               `json:"schema"`
@@ -168,6 +169,7 @@ func ParseBytes(file string, data []byte) (*Definition, []Diagnostic) {
 	collectLocations(file, "", doc.Content[0], locs)
 
 	type rawDef struct {
+		Actions     *ActionsSpec         `yaml:"actions"`
 		Description string               `yaml:"description"`
 		Schema      string               `yaml:"schema"`
 		ID          string               `yaml:"id"`
@@ -190,6 +192,7 @@ func ParseBytes(file string, data []byte) (*Definition, []Diagnostic) {
 	}
 
 	def := &Definition{
+		Actions:     raw.Actions,
 		File:        file,
 		Schema:      raw.Schema,
 		ID:          raw.ID,
@@ -204,6 +207,11 @@ func ParseBytes(file string, data []byte) (*Definition, []Diagnostic) {
 	}
 
 	var diags []Diagnostic
+	if field := findMappingValue(doc.Content[0], "actions"); field != nil {
+		if raw.Schema != "flows/v2" || field.Kind != yaml.MappingNode || len(field.Content) != 2 || field.Content[0].Value != "module" || field.Content[1].Tag != "!!str" {
+			diags = append(diags, Diagnostic{File: file, Line: field.Line, Column: field.Column, Field: "actions", Code: "invalid_actions", Severity: "error", Message: "actions requires flows/v2 and a single module path"})
+		}
+	}
 	if raw.Nodes.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(raw.Nodes.Content); i += 2 {
 			keyNode := raw.Nodes.Content[i]

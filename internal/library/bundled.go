@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const bundledMarkerVersion = "source-v7\n"
+const bundledMarkerVersion = "source-v8\n"
 
 // Upgrade only working copies that still match a shipped workflow revision.
 var previousBundledWorkflows = map[string][]string{
@@ -132,10 +132,12 @@ func installBundled(ctx context.Context, home paths.Home, resources, goBin strin
 	}
 
 	// Sync bundled spec/v1 (including sdk/go) so offline tool compilation works even without a repo checkout.
-	srcSpec := filepath.Join(resources, "spec", "v1")
-	if info, err := os.Stat(srcSpec); err == nil && info.IsDir() {
-		if err := syncDir(srcSpec, filepath.Join(home.Spec(), "v1")); err != nil {
-			return fmt.Errorf("sync bundled spec/v1: %w", err)
+	for _, version := range []string{"v1", "v2"} {
+		srcSpec := filepath.Join(resources, "spec", version)
+		if info, err := os.Stat(srcSpec); err == nil && info.IsDir() {
+			if err := syncDir(srcSpec, filepath.Join(home.Spec(), version)); err != nil {
+				return fmt.Errorf("sync bundled spec/%s: %w", version, err)
+			}
 		}
 	}
 

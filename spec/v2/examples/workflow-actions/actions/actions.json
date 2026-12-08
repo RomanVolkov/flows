@@ -1,0 +1,19 @@
+{
+  "operations": [
+    {
+      "id": "local.format",
+      "description": "Trim and uppercase a message",
+      "read_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {"summary": {"type": "string"}},
+        "required": ["summary"]
+      }
+    }
+  ]
+}

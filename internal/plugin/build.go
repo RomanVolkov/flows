@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/romanvolkov/flows/internal/paths"
+	sdk "github.com/romanvolkov/flows/sdk/go"
+	"golang.org/x/mod/modfile"
 )
 
 var ErrMissingGoCompiler = errors.New("go compiler not found; a Go toolchain is required on the host machine")
@@ -51,6 +53,10 @@ type BuildReceipt struct {
 
 // CheckGoCompiler resolves goBin (defaulting to "go") on the host machine and verifies it responds cleanly.
 func CheckGoCompiler(ctx context.Context, goBin string) (string, string, error) {
+	return checkGoCompiler(ctx, goBin, false)
+}
+
+func checkGoCompiler(ctx context.Context, goBin string, private bool) (string, string, error) {
 	if goBin == "" {
 		goBin = "go"
 	}
@@ -58,7 +64,11 @@ func CheckGoCompiler(ctx context.Context, goBin string) (string, string, error) 
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %s (%v)", ErrMissingGoCompiler, goBin, err)
 	}
-	verOut, err := exec.CommandContext(ctx, goPath, "version").CombinedOutput()
+	probe := exec.CommandContext(ctx, goPath, "version")
+	if private {
+		probe.Env = append(probe.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local")
+	}
+	verOut, err := probe.CombinedOutput()
 	if err != nil {
 		return "", "", fmt.Errorf("probe go version: %w", err)
 	}
@@ -84,7 +94,16 @@ func resolveGoBinary(goBin string) (string, error) {
 // BuildTool compiles a Go tool package into a temporary staging directory,
 // verifies its protocol handshake and manifest, and promotes it atomically.
 func BuildTool(ctx context.Context, home paths.Home, toolID, version, sourceDir, entry, goBin string) (BuildReceipt, error) {
-	goPath, goVersion, err := CheckGoCompiler(ctx, goBin)
+	return buildPlugin(ctx, home, toolID, version, sourceDir, entry, goBin, "")
+}
+
+// BuildActions builds a workflow-owned executable without making a shared alias.
+func BuildActions(ctx context.Context, home paths.Home, identity, version, sourceDir, sdkDir string) (BuildReceipt, error) {
+	return buildPlugin(ctx, home, identity, version, sourceDir, ".", "", sdkDir)
+}
+
+func buildPlugin(ctx context.Context, home paths.Home, toolID, version, sourceDir, entry, goBin, sdkDir string) (BuildReceipt, error) {
+	goPath, goVersion, err := checkGoCompiler(ctx, goBin, sdkDir != "")
 	if err != nil {
 		return BuildReceipt{}, err
 	}
@@ -92,6 +111,15 @@ func BuildTool(ctx context.Context, home paths.Home, toolID, version, sourceDir,
 	srcDigest, modDigest, err := computeSourceAndModDigests(sourceDir)
 	if err != nil {
 		return BuildReceipt{}, err
+	}
+	expectedID := toolID
+	if sdkDir != "" {
+		sdkDigest, _, err := computeSourceAndModDigests(sdkDir)
+		if err != nil {
+			return BuildReceipt{}, fmt.Errorf("read actions SDK: %w", err)
+		}
+		modDigest += ":" + sdkDigest
+		expectedID = sdk.ActionsID
 	}
 	goos, goarch := runtime.GOOS, runtime.GOARCH
 	cacheKey := computeCacheKey(srcDigest, modDigest, goos, goarch, goVersion)
@@ -126,16 +154,26 @@ func BuildTool(ctx context.Context, home paths.Home, toolID, version, sourceDir,
 	resolvedEntry := resolveEntry(sourceDir, entry)
 	stageBin := filepath.Join(stageDir, "plugin")
 	args := []string{"build", "-trimpath", "-buildvcs=false"}
-	if modfile, err := prepareStageModfile(sourceDir, stageDir, home); err != nil {
+	var modPath string
+	if sdkDir != "" {
+		modPath, err = prepareActionsModfile(sourceDir, stageDir, sdkDir)
+	} else {
+		modPath, err = prepareStageModfile(sourceDir, stageDir, home)
+	}
+	if err != nil {
 		return BuildReceipt{}, err
-	} else if modfile != "" {
-		args = append(args, "-modfile="+modfile)
+	}
+	if modPath != "" {
+		args = append(args, "-modfile="+modPath)
 	}
 	args = append(args, "-o", stageBin, resolvedEntry)
 
 	cmd := exec.CommandContext(ctx, goPath, args...)
 	cmd.Dir = sourceDir
 	cmd.Env = append(cmd.Environ(), "FLOWS_SDK_PATH="+home.SDKPath())
+	if sdkDir != "" {
+		cmd.Env = append(cmd.Env, "GOWORK=off", "GOFLAGS=", "GOOS="+goos, "GOARCH="+goarch, "GOTOOLCHAIN=local")
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return BuildReceipt{}, &CompileError{Diagnostics: string(out), Err: err}
 	}
@@ -145,8 +183,8 @@ func BuildTool(ctx context.Context, home paths.Home, toolID, version, sourceDir,
 	if err != nil {
 		return BuildReceipt{}, fmt.Errorf("verify plugin handshake: %w", err)
 	}
-	if toolID != "" && manifest.ID != "" && manifest.ID != toolID {
-		return BuildReceipt{}, fmt.Errorf("plugin manifest ID %q does not match tool %q", manifest.ID, toolID)
+	if expectedID != "" && (manifest.ID != "" || sdkDir != "") && manifest.ID != expectedID {
+		return BuildReceipt{}, fmt.Errorf("plugin manifest ID %q does not match tool %q", manifest.ID, expectedID)
 	}
 
 	binData, err := os.ReadFile(stageBin)
@@ -338,4 +376,46 @@ func rewriteSDKReplace(modContent, modPath, localSDKDir string) string {
 		lines = append(lines, "", replacement)
 	}
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
+}
+
+func prepareActionsModfile(sourceDir, stageDir, sdkDir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(sourceDir, "go.mod"))
+	if err != nil {
+		return "", err
+	}
+	mod, err := modfile.Parse("go.mod", raw, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, replacement := range mod.Replace {
+		if replacement.Old.Path == sdk.GoModule {
+			if err := mod.DropReplace(replacement.Old.Path, replacement.Old.Version); err != nil {
+				return "", err
+			}
+		} else if replacement.New.Version == "" && !filepath.IsLocal(filepath.FromSlash(replacement.New.Path)) {
+			return "", fmt.Errorf("go.mod replace target %q is outside the action module", replacement.New.Path)
+		}
+	}
+	sdkDir, err = filepath.Abs(sdkDir)
+	if err != nil {
+		return "", err
+	}
+	if err := mod.AddReplace(sdk.GoModule, "", sdkDir, ""); err != nil {
+		return "", err
+	}
+	data, err := mod.Format()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(stageDir, "go.mod")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return "", err
+	}
+	sum, err := os.ReadFile(filepath.Join(sourceDir, "go.sum"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(stageDir, "go.sum"), sum, 0600)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return path, err
 }

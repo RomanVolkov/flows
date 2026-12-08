@@ -57,6 +57,16 @@ func TestInstallSpecValidateExamplesAndBuildOfflineTool(t *testing.T) {
 		}
 	}
 
+	if _, err := cli.SpecShow(home, "workflow-v2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.SpecShow(home, "authoring-v2"); err != nil {
+		t.Fatal(err)
+	}
+	if report := cli.ValidateDirectory(filepath.Join(cli.SpecPath(home, "2"), "examples", "workflow-actions"), reg); !report.Valid {
+		t.Fatalf("installed actions example failed validation: %+v", report.Diagnostics)
+	}
+
 	// Build and invoke the installed sdk-tool offline (GOPROXY=off).
 	t.Setenv("GOPROXY", "off")
 	sdkToolDir := filepath.Join(specDir, "examples", "sdk-tool")

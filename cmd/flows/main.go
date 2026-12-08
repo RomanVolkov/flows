@@ -380,7 +380,7 @@ func runSpec(args []string) int {
 		fmt.Fprintln(os.Stdout, string(data))
 		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "Usage: flows spec {path|show [authoring|protocol|workflow|tool]}")
+		fmt.Fprintln(os.Stderr, "Usage: flows spec {path|show [authoring|authoring-v2|protocol|workflow|workflow-v2|tool]}")
 		return 2
 	}
 }

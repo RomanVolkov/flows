@@ -34,6 +34,7 @@ type libraryReconciler struct {
 	prepared map[string]*workflow.LaunchSnapshot
 	tools    map[string]preparedTool
 	lastScan *library.IndexSnapshot
+	lastSDK  string
 
 	prepareTool func(context.Context, library.IndexEntry) preparedTool
 }
@@ -79,7 +80,8 @@ func (w *libraryReconciler) run(ctx context.Context) {
 
 func (w *libraryReconciler) reconcile(ctx context.Context) {
 	scan, err := library.Scan(w.home, nil)
-	if err != nil || reflect.DeepEqual(w.lastScan, scan) || ctx.Err() != nil {
+	sdkDigest := library.ActionSDKFingerprint(w.home)
+	if err != nil || (reflect.DeepEqual(w.lastScan, scan) && w.lastSDK == sdkDigest) || ctx.Err() != nil {
 		return
 	}
 	pending := *scan
@@ -115,6 +117,7 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 		setPreparation(entry, "tool_prepare_failed", result.err)
 	}
 	prepared := make(map[string]*workflow.LaunchSnapshot)
+	privateBuilds := make(map[string]plugin.BuildReceipt)
 	for i := range final.Entries {
 		entry := &final.Entries[i]
 		if entry.Kind != library.KindWorkflow {
@@ -133,7 +136,7 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 		}
 		snapshot, err := workflow.CreateSnapshotWithLoader(entry.Path, compiled, reg, loader)
 		if err == nil {
-			err = pinWorkflowTools(snapshot, reg, tools, w)
+			err = pinWorkflowTools(ctx, snapshot, reg, tools, w, *entry, workflows, privateBuilds)
 		}
 		setPreparation(entry, "workflow_prepare_failed", err)
 		if err == nil {
@@ -142,7 +145,7 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 	}
 
 	current, err := library.Scan(w.home, nil)
-	if err != nil || !reflect.DeepEqual(scan, current) {
+	if err != nil || !reflect.DeepEqual(scan, current) || sdkDigest != library.ActionSDKFingerprint(w.home) {
 		w.mu.Lock()
 		w.index = previous
 		w.mu.Unlock()
@@ -154,7 +157,7 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 	}
 	w.mu.Lock()
 	w.index, w.prepared, w.tools = final, prepared, tools
-	w.lastScan = scan
+	w.lastScan, w.lastSDK = scan, sdkDigest
 	w.mu.Unlock()
 }
 

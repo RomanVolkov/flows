@@ -29,6 +29,9 @@ for plugin in git github gitlab jira youtrack zulip; do
 done
 test -f "${APP}/Info.plist"
 test -f "${APP}/Resources/spec/v1/authoring.md"
+test -f "${APP}/Resources/spec/v2/workflow.schema.json"
+test -f "${APP}/Resources/spec/v2/examples/workflow-actions/actions/actions.json"
+test -f "${APP}/Resources/spec/v1/sdk/go/actions.go"
 test -f "${APP}/Resources/workflows/review-open-prs/workflow.yaml"
 test -f "${APP}/Resources/workflows/deliver-change/workflow.yaml"
 

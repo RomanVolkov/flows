@@ -13,6 +13,7 @@ import (
 	"github.com/romanvolkov/flows/internal/library"
 	"github.com/romanvolkov/flows/internal/paths"
 	"github.com/romanvolkov/flows/internal/plugin"
+	"github.com/romanvolkov/flows/internal/workflow"
 )
 
 // BundleImportOptions controls conflict resolution and testing hooks.
@@ -132,6 +133,24 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 		}
 	}
 
+	actionOwners := make(map[string]bool)
+	for _, pkg := range prev.Manifest.Packages {
+		if pkg.Kind == "workflow" && workflow.ContainsActions(filepath.Join(stageRoot, filepath.FromSlash(pkg.Path))) {
+			actionOwners[pkg.ID] = true
+		}
+	}
+	var sdkDigest string
+	sdkSource := filepath.Join(stageRoot, "sdk", "go")
+	if len(actionOwners) > 0 {
+		if _, err := os.Stat(filepath.Join(sdkSource, "go.mod")); err != nil {
+			return BundleImportReceipt{}, fmt.Errorf("archive is missing the Go SDK required by workflow actions: %w", err)
+		}
+		sdkDigest, err = library.StoreActionSDK(home, sdkSource)
+		if err != nil {
+			return BundleImportReceipt{}, err
+		}
+	}
+
 	var revDirs []string
 	for _, pkg := range prev.Manifest.Packages {
 		if pkg.Kind != "workflow" && pkg.Kind != "tool" {
@@ -161,6 +180,11 @@ func ImportBundle(ctx context.Context, home paths.Home, sourcePath string, opts 
 			if _, err := os.Stat(targetDir); err == nil {
 				// Preserve existing editable copy and active alias on side-by-side conflict.
 				continue
+			}
+		}
+		if pkg.Kind == "workflow" && actionOwners[pkg.ID] {
+			if err := library.BindActionSDK(home, pkgSrc, sdkDigest); err != nil {
+				return BundleImportReceipt{}, err
 			}
 		}
 		if _, err := library.Import(home, pkgSrc, library.ImportOptions{AllowOverwrite: opts.AllowOverwrite}); err != nil {

@@ -21,6 +21,12 @@ import (
 
 const BundleSchemaVersion = "flows/bundle/v1"
 
+const (
+	actionsEngineVersion = "1.3.3"
+	legacyEngineRange    = ">=1.0.0 <2.0.0"
+	actionsEngineRange   = ">=" + actionsEngineVersion + " <2.0.0"
+)
+
 var (
 	ErrMissingDependency = errors.New("missing bundle dependency")
 	ErrCaseConflict      = errors.New("case-conflicting path in bundle")
@@ -174,11 +180,29 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 	builtins := make(map[string]bool)
 	harnesses := make(map[string]bool)
 	toolsNeeded := make(map[string]bool)
+	requiredCLIs := make(map[string]bool)
+	engineRange := legacyEngineRange
+	hasActions := false
+	seenDefinitions := make(map[string]bool)
 
 	var collectPrereqs func(d *workflow.Definition)
 	collectPrereqs = func(d *workflow.Definition) {
+		if seenDefinitions[d.File] {
+			return
+		}
+		seenDefinitions[d.File] = true
+		if d.Schema == "flows/v2" {
+			engineRange = actionsEngineRange
+		}
+		if d.Actions != nil {
+			hasActions = true
+			_, contract, _ := d.ActionModule() // Validated by compilation.
+			for _, name := range contract.RequiredCLIs {
+				requiredCLIs[name] = true
+			}
+		}
 		for _, ns := range d.Nodes {
-			if ns.Uses != "" {
+			if ns.Uses != "" && !d.IsPrivateOperation(ns.Uses) {
 				nsPrefix, _, _ := strings.Cut(ns.Uses, ".")
 				if nsPrefix == "core" {
 					builtins[ns.Uses] = true
@@ -252,6 +276,11 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 		})
 	}
 
+	if hasActions {
+		if info, err := os.Stat(filepath.Join(opts.SDKDir, "go.mod")); opts.SDKDir == "" || err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("exporting workflow actions requires the installed Go SDK")
+		}
+	}
 	if opts.SDKDir != "" {
 		if err := addDir(opts.SDKDir, "sdk/go", true); err != nil {
 			return nil, err
@@ -280,7 +309,7 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 		Schema:              BundleSchemaVersion,
 		EntryKind:           "workflow",
 		EntryID:             def.ID,
-		EngineCompatibility: ">=1.0.0 <2.0.0",
+		EngineCompatibility: engineRange,
 		Packages:            packages,
 		DependencyLock:      depLock,
 		PayloadChecksums:    checksums,
@@ -288,6 +317,7 @@ func resolveClosure(entryDir string, opts ExportOptions) (*resolvedBundle, error
 		ExternalPrerequisites: ExternalPrerequisites{
 			Builtins:         sortedKeys(builtins),
 			Harnesses:        sortedKeys(harnesses),
+			RequiredCLIs:     sortedKeys(requiredCLIs),
 			ProviderAccounts: slices.Clone(opts.ProviderAccounts),
 		},
 	}

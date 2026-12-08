@@ -105,33 +105,74 @@ func (r *workflowRunner) prepareLaunch(req workflowLaunchRequest) (store.NewWork
 	return spec, snapshot, nil
 }
 
-func pinWorkflowTools(snapshot *workflow.LaunchSnapshot, reg *catalog.Registry, tools map[string]preparedTool, worker *libraryReconciler) error {
-	for operation := range snapshot.OperationVersions {
-		op, pkg, err := reg.Describe(operation)
+func pinWorkflowTools(ctx context.Context, snapshot *workflow.LaunchSnapshot, reg *catalog.Registry, tools map[string]preparedTool, worker *libraryReconciler, owner library.IndexEntry, owners map[string]library.IndexEntry, privateBuilds map[string]plugin.BuildReceipt) error {
+	def := snapshot.Compiled.Definition
+	var privatePin workflow.ToolBuildPin
+	if def.Actions != nil {
+		dir, contract, err := def.ActionModule()
 		if err != nil {
 			return err
 		}
-		if op.ExecutionKind != catalog.ExecPlugin {
-			if op.PackageID != "core" {
-				return fmt.Errorf("imported operation %q needs a plugin implementation", operation)
+		receipt, ok := privateBuilds[dir]
+		if !ok {
+			sdkDir, err := library.ActionSDKPath(worker.home, owner)
+			if err != nil {
+				return err
 			}
-			continue
+			identity := fmt.Sprintf("_actions-%x", sha256.Sum256([]byte(dir)))
+			receipt, err = plugin.BuildActions(ctx, worker.home, identity, def.Version, dir, sdkDir)
+			if err != nil {
+				return fmt.Errorf("%s actions: %w", def.File, err)
+			}
+			if err := plugin.CheckActions(ctx, receipt, contract); err != nil {
+				return fmt.Errorf("%s actions: %w", def.File, err)
+			}
+			privateBuilds[dir] = receipt
 		}
-		tool, found := tools[pkg.PackageID]
-		if !found || tool.err != nil || !currentPackage(worker, tool.entry) {
-			return fmt.Errorf("%w: tool %s changed", errStaleWorkflow, pkg.PackageID)
+		privatePin = workflow.ToolBuildPin{ToolID: receipt.ToolID, CacheKey: receipt.CacheKey, BinaryDigest: receipt.BinaryDigest}
+	}
+	for operation := range snapshot.OperationVersions {
+		var pin workflow.ToolBuildPin
+		if def.IsPrivateOperation(operation) {
+			pin = privatePin
+		} else {
+			op, pkg, err := reg.Describe(operation)
+			if err != nil {
+				return err
+			}
+			if op.ExecutionKind != catalog.ExecPlugin {
+				if op.PackageID != "core" {
+					return fmt.Errorf("imported operation %q needs a plugin implementation", operation)
+				}
+				continue
+			}
+			tool, found := tools[pkg.PackageID]
+			if !found || tool.err != nil || !currentPackage(worker, tool.entry) {
+				return fmt.Errorf("%w: tool %s changed", errStaleWorkflow, pkg.PackageID)
+			}
+			pin = workflow.ToolBuildPin{ToolID: pkg.PackageID, CacheKey: tool.active.Receipt.CacheKey, BinaryDigest: tool.active.Receipt.BinaryDigest}
 		}
 		if snapshot.ToolBuilds == nil {
 			snapshot.ToolBuilds = make(map[string]workflow.ToolBuildPin)
 		}
-		snapshot.ToolBuilds[operation] = workflow.ToolBuildPin{ToolID: pkg.PackageID, CacheKey: tool.active.Receipt.CacheKey, BinaryDigest: tool.active.Receipt.BinaryDigest}
+		snapshot.ToolBuilds[operation] = pin
 	}
 	for _, child := range snapshot.ChildSnapshots {
-		if err := pinWorkflowTools(child, reg, tools, worker); err != nil {
+		if err := pinWorkflowTools(ctx, child, reg, tools, worker, workflowOwner(child.Compiled.Definition.File, owner, owners), owners, privateBuilds); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func workflowOwner(file string, fallback library.IndexEntry, entries map[string]library.IndexEntry) library.IndexEntry {
+	for _, entry := range entries {
+		relative, err := filepath.Rel(entry.Path, file)
+		if err == nil && filepath.IsLocal(relative) {
+			return entry
+		}
+	}
+	return fallback
 }
 
 func graphSteps(snapshot *workflow.LaunchSnapshot, parentKey string) []store.WorkflowStep {
@@ -191,21 +232,17 @@ func snapshotRevisionsCurrent(worker *libraryReconciler, snapshot *workflow.Laun
 	if !check(owner) {
 		return false
 	}
-	for _, pin := range snapshot.ToolBuilds {
+	for operation, pin := range snapshot.ToolBuilds {
+		if snapshot.Compiled.Definition.IsPrivateOperation(operation) {
+			continue
+		}
 		tool, ok := tools[pin.ToolID]
 		if !ok || !check(tool.entry) {
 			return false
 		}
 	}
 	for _, child := range snapshot.ChildSnapshots {
-		childOwner := owner
-		for _, entry := range entries {
-			relative, err := filepath.Rel(entry.Path, child.Compiled.Definition.File)
-			if err == nil && filepath.IsLocal(relative) {
-				childOwner = entry
-				break
-			}
-		}
+		childOwner := workflowOwner(child.Compiled.Definition.File, owner, entries)
 		if !snapshotRevisionsCurrent(worker, child, childOwner, entries, tools, checked) {
 			return false
 		}

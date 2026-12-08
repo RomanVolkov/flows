@@ -53,10 +53,14 @@ func CreateSnapshotWithLoader(pkgDir string, cw *CompiledWorkflow, reg *catalog.
 		ChildSnapshots:    make(map[string]*LaunchSnapshot),
 	}
 
+	describe, err := cw.Definition.operationResolver(reg)
+	if err != nil {
+		return nil, err
+	}
 	for _, nodeID := range cw.Definition.NodeOrder {
 		ns := cw.Definition.Nodes[nodeID]
-		if ns.Uses != "" && reg != nil {
-			op, _, err := reg.Describe(ns.Uses)
+		if ns.Uses != "" && (reg != nil || cw.Definition.IsPrivateOperation(ns.Uses)) {
+			op, err := describe(ns.Uses)
 			if err != nil {
 				return nil, fmt.Errorf("pin operation %q: %w", ns.Uses, err)
 			}

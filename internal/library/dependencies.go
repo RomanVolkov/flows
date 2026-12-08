@@ -60,6 +60,28 @@ func (c *dependencyValidator) workflow(def *workflow.Definition, reg *catalog.Re
 	if !c.first("workflow:" + def.File) {
 		return
 	}
+	if def.Actions != nil {
+		dir, contract, err := def.ActionModule()
+		if err == nil {
+			path := filepath.Join(dir, "actions.json")
+			for _, name := range contract.RequiredCLIs {
+				c.executable(path, name)
+			}
+			for _, credential := range contract.Credentials {
+				if credential.Required && c.first("credential:"+credential.Provider+":"+credential.ID) {
+					c.credential(path, credential.Provider, credential.ID)
+				}
+			}
+			if c.first("private-actions-go-compiler") {
+				ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+				_, _, err := plugin.CheckGoCompiler(ctx, "")
+				cancel()
+				if err != nil {
+					c.issue(path, "missing_go_compiler", err.Error(), false)
+				}
+			}
+		}
+	}
 	defaults := make(map[string]any)
 	for name, spec := range def.Inputs {
 		if spec.Default != nil {
@@ -133,6 +155,9 @@ func (c *dependencyValidator) workflow(def *workflow.Definition, reg *catalog.Re
 				c.issue(def.File, "harness_unavailable", fmt.Sprintf("Harness %s is unavailable or misconfigured: %s", kind, err), false)
 			}
 		default:
+			if def.IsPrivateOperation(node.Uses) {
+				continue
+			}
 			op, pkg, err := reg.Describe(node.Uses)
 			if err == nil && pkg.PackageID != "core" {
 				if op.ExecutionKind != catalog.ExecPlugin {

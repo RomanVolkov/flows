@@ -40,7 +40,7 @@ func Install(ctx context.Context, opts Options) (Manifest, error) {
 	appDst := filepath.Join(opts.HomeDir, "Applications", "Flows.app")
 	cliDst := filepath.Join(opts.HomeDir, ".local", "bin", "flows")
 	configDir := filepath.Join(opts.HomeDir, ".config", "flows")
-	specDst := filepath.Join(configDir, "spec", "v1")
+	specDst := filepath.Join(configDir, "spec")
 	workflowsDst := filepath.Join(configDir, "workflows")
 	logDir := filepath.Join(opts.HomeDir, "Library", "Logs", "Flows")
 	label := DefaultLabel(opts.HomeDir, opts.IsDevHome)
@@ -73,10 +73,12 @@ func Install(ctx context.Context, opts Options) (Manifest, error) {
 	}
 
 	// 4. Stage spec/v1 (always refreshed) and default workflows (never overwrite user-edited files).
-	srcSpec := filepath.Join(opts.SourceBundle, "Contents", "Resources", "spec", "v1")
-	if _, err := os.Stat(srcSpec); err == nil {
-		if err := copyDirPreserveExisting(srcSpec, specDst, true); err != nil {
-			return Manifest{}, fmt.Errorf("step stage spec: %w", err)
+	for _, version := range []string{"v1", "v2"} {
+		srcSpec := filepath.Join(opts.SourceBundle, "Contents", "Resources", "spec", version)
+		if _, err := os.Stat(srcSpec); err == nil {
+			if err := copyDirPreserveExisting(srcSpec, filepath.Join(specDst, version), true); err != nil {
+				return Manifest{}, fmt.Errorf("step stage spec: %w", err)
+			}
 		}
 	}
 	srcWorkflows := filepath.Join(opts.SourceBundle, "Contents", "Resources", "workflows")
@@ -115,7 +117,7 @@ func Install(ctx context.Context, opts Options) (Manifest, error) {
 		AppBundle:  appDst,
 		CLILink:    cliDst,
 		PlistPath:  plistPath,
-		OwnedFiles: []string{appDst, cliDst, plistPath, specDst},
+		OwnedFiles: []string{appDst, cliDst, plistPath, filepath.Join(specDst, "v1"), filepath.Join(specDst, "v2")},
 	}
 	manifestPath := filepath.Join(configDir, "install-manifest.json")
 	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {

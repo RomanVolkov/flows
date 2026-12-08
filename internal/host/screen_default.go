@@ -11,5 +11,5 @@ import (
 func newScreen() (terminal.TerminalState, func(), error) { return nil, nil, nil }
 
 func RenderReplayFrame([]byte, uint16, uint16) ([]byte, error) {
-	return nil, errors.New("Ghostty terminal rendering is unavailable")
+	return nil, errors.New("terminal rendering requires Ghostty")
 }

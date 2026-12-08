@@ -45,6 +45,9 @@ cp schema/workflow-v1.json "${CONTENTS}/Resources/spec/v1/workflow.schema.json"
 cp schema/tool-v1.json "${CONTENTS}/Resources/spec/v1/tool.schema.json"
 mkdir -p "${CONTENTS}/Resources/spec/v1/sdk/go"
 cp -R sdk/go/* "${CONTENTS}/Resources/spec/v1/sdk/go/"
+mkdir -p "${CONTENTS}/Resources/spec/v2"
+cp -R spec/v2/* "${CONTENTS}/Resources/spec/v2/"
+cp schema/workflow-v2.json "${CONTENTS}/Resources/spec/v2/workflow.schema.json"
 
 # Distribute shipped plugins as Go source code by default so Flow compiles them using the host Go compiler.
 # Set FLOWS_PREBUILD_PLUGINS=1 to also include prebuilt plugin binaries alongside sources.

@@ -1,5 +1,7 @@
 # Flows authoring and exchange specification v1
 
+For workflows that ship their own Go actions, see the [v2 authoring guide](../spec/v2/authoring.md).
+
 This is the proposed contract for the first release. The CLI commands and installation paths below are implementation targets. Runtime, CLI, desktop, shipped examples and agent-facing schemas must pass the same conformance fixtures.
 
 ## Finding the contract
