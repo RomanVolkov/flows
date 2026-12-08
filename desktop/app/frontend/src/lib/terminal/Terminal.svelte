@@ -28,7 +28,7 @@
   let status = $state('connecting…')
   let mode = $state<'native' | 'canvas'>('canvas')
   let nativeTitle = $state('')
-  let nativeScrolled = $state(0)
+  let header: HTMLElement
   let nativeOwner = $state(false)
   let metrics: Metrics | undefined
   let selection = $state<Selection | undefined>()
@@ -118,6 +118,14 @@
     if (mode === 'native') {
       const b = nativeBounds()
       await api.SetNativeTerminalBounds?.(terminalId, b.x, b.y, b.width, b.height).catch(() => {})
+      const next = header?.querySelector('em, button')
+      const anchor = next?.getBoundingClientRect()
+      const color = header?.querySelector('.native-label-color')
+      const channels = color ? getComputedStyle(color).color.match(/[\d.]+/g) : null
+      if (anchor && channels && channels.length >= 3) {
+        const [red, green, blue] = channels.map(value => Number(value) / 255)
+        await api.LayoutNativeScrollLabel?.(terminalId, anchor.left - 12, anchor.top + anchor.height / 2, red, green, blue).catch(() => {})
+      }
       return
     }
     if (!metrics) return
@@ -171,16 +179,13 @@
           if (stopped) return
           switch (evt.type) {
             case 'ready':
-              nativeScrolled = evt.scrolled ?? 0
               if (status === 'connecting…') status = ''
               scheduleFit()
               break
             case 'input_owner':
               nativeOwner = owner = !!evt.is_owner
               status = owner ? '' : `Viewing · input owned by another terminal · ${agent}`
-              break
-            case 'scrollbar':
-              nativeScrolled = evt.scrolled ?? 0
+              scheduleFit()
               break
             case 'title':
               if (evt.title) nativeTitle = evt.title
@@ -379,14 +384,14 @@
   }
 
   let displayTitle = $derived(mode === 'native' ? (nativeTitle || title) : (screen.title || title))
-  let displayScrolled = $derived(mode === 'native' ? nativeScrolled : screen.scrolled)
 </script>
 
 <div class="overlay" role="dialog" aria-label={title} data-renderer={mode}>
   <div class="window" class:native={mode === 'native'}>
-    <header>
+    <header bind:this={header}>
       <span>{displayTitle}</span>
-      {#if displayScrolled > 0}<em>↑ {displayScrolled} lines back · type to return</em>{/if}
+      {#if mode === 'canvas' && screen.scrolled > 0}<em>↑ {screen.scrolled} lines back · type to return</em>{/if}
+      <i class="native-label-color" aria-hidden="true"></i>
       {#if status}<em>{status}</em>{/if}
       {#if mode === 'native' && !nativeOwner && status}
         <button class="quiet" onclick={claimInput}>Claim input</button>
@@ -422,6 +427,7 @@
   header { display: flex; gap: 12px; align-items: center; height: 36px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border-subtle); }
   header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px var(--mono);
     letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2); }
+  .native-label-color { position: absolute; color: var(--text-3); }
   header em { font: 11px var(--mono); font-style: normal; color: var(--text-3); }
   .box { flex: 1; min-height: 0; padding: calc(var(--pad, 5px) + 4px); position: relative; overflow: hidden; }
   canvas { display: block; cursor: text; }

@@ -16,6 +16,34 @@ extern void flowsNativeTerminalDispatchEvent(
     bool isOwner
 );
 
+@interface FlowsScrollLabel : NSTextField
+@end
+@implementation FlowsScrollLabel
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
+
+@interface FlowsTerminalView : TerminalView
+@property(nonatomic, strong) FlowsScrollLabel *scrollLabel;
+@property(nonatomic) NSPoint scrollLabelAnchor;
+- (void)updateScrollLabel;
+@end
+@implementation FlowsTerminalView
+- (void)updateScrollLabel {
+    uint64_t rows = self.scrolledRows;
+    self.scrollLabel.hidden = rows == 0;
+    if (!rows) return;
+    self.scrollLabel.stringValue = [NSString stringWithFormat:@"↑ %llu lines back · type to return", (unsigned long long)rows];
+    [self.scrollLabel sizeToFit];
+    NSSize size = self.scrollLabel.frame.size;
+    [self.scrollLabel setFrameOrigin:NSMakePoint(self.scrollLabelAnchor.x - size.width,
+                                                   self.scrollLabelAnchor.y - size.height / 2)];
+}
+- (void)removeFromSuperview {
+    [self.scrollLabel removeFromSuperview];
+    [super removeFromSuperview];
+}
+@end
+
 static NSMutableDictionary<NSString *, TerminalView *> *flowsNativeViews(void) {
     static NSMutableDictionary<NSString *, TerminalView *> *views = nil;
     static dispatch_once_t onceToken;
@@ -75,7 +103,7 @@ bool flowsNativeTerminalOpen(const char *cid, const char *cexe, const char *csoc
         }
 
         NSRect frame = flowsContentFrame(contentView, x, y, width, height);
-        TerminalView *view = [[TerminalView alloc] initWithFrame:frame];
+        FlowsTerminalView *view = [[FlowsTerminalView alloc] initWithFrame:frame];
 
         __weak TerminalView *weakView = view;
         view.onReady = ^{
@@ -86,9 +114,10 @@ bool flowsNativeTerminalOpen(const char *cid, const char *cexe, const char *csoc
             TerminalView *v = weakView;
             flowsNativeTerminalDispatchEvent(viewID.UTF8String, "input_owner", v.ownerID.UTF8String, NULL, NULL, v ? v.scrolledRows : 0, 0, isOwner);
         };
+        __weak FlowsTerminalView *scrollView = view;
         view.onScrollbar = ^(uint64_t total, uint64_t offset, uint64_t len) {
-            uint64_t scrolled = total > offset + len ? total - offset - len : 0;
-            flowsNativeTerminalDispatchEvent(viewID.UTF8String, "scrollbar", NULL, NULL, NULL, scrolled, 0, false);
+            (void)total; (void)offset; (void)len;
+            [scrollView updateScrollLabel];
         };
         view.onTitle = ^(NSString *title) {
             flowsNativeTerminalDispatchEvent(viewID.UTF8String, "title", NULL, NULL, title.UTF8String, 0, 0, false);
@@ -149,6 +178,24 @@ bool flowsNativeTerminalSetBounds(const char *cid, double x, double y, double wi
         updated = YES;
     });
     return updated;
+}
+
+void flowsNativeTerminalLayoutScrollLabel(const char *cid, double right, double center, double red, double green, double blue) {
+    NSString *viewID = [NSString stringWithUTF8String:cid];
+    runOnMainSync(^{
+        FlowsTerminalView *view = (FlowsTerminalView *)flowsNativeViews()[viewID];
+        NSView *content = view.superview;
+        if (!content) return;
+        if (!view.scrollLabel) {
+            view.scrollLabel = [FlowsScrollLabel labelWithString:@""];
+            view.scrollLabel.font = [NSFont fontWithName:@"IosevkaTerm Nerd Font Mono" size:11] ?:
+                [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+            [content addSubview:view.scrollLabel positioned:NSWindowAbove relativeTo:view];
+        }
+        view.scrollLabel.textColor = [NSColor colorWithSRGBRed:red green:green blue:blue alpha:1];
+        view.scrollLabelAnchor = NSMakePoint(right, content.isFlipped ? center : NSHeight(content.bounds) - center);
+        [view updateScrollLabel];
+    });
 }
 
 bool flowsNativeTerminalFocus(const char *cid) {

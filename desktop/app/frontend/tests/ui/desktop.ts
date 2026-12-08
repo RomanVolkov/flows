@@ -120,6 +120,9 @@ function installBridge(config: { initial: Snapshot; native?: boolean }) {
     app.SetNativeTerminalBounds = async (id: string, x: number, y: number, width: number, height: number) => {
       calls.push({ action: 'setNativeBounds', args: [id, x, y, width, height] })
     }
+    app.LayoutNativeScrollLabel = async (id: string, right: number, center: number, red: number, green: number, blue: number) => {
+      calls.push({ action: 'layoutNativeScrollLabel', args: [id, right, center, red, green, blue] })
+    }
     app.FocusNativeTerminal = async (id: string) => {
       calls.push({ action: 'focusNative', args: [id] })
     }

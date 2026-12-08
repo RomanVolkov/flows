@@ -19,3 +19,5 @@ func focusNativeTerminal(string) error { return ErrNativeTerminalUnavailable }
 func claimNativeTerminalInput(string) error { return ErrNativeTerminalUnavailable }
 
 func closeNativeTerminal(string) {}
+
+func layoutNativeScrollLabel(string, float64, float64, float64, float64, float64) {}

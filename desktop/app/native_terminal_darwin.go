@@ -11,6 +11,7 @@ package main
 bool flowsNativeTerminalOpen(const char *id, const char *exe, const char *socketPath, const char *sessionID, const char *nonce, const char *configText, double x, double y, double width, double height, float fontSize);
 void flowsNativeTerminalApplyConfig(const char *configText);
 bool flowsNativeTerminalSetBounds(const char *id, double x, double y, double width, double height);
+void flowsNativeTerminalLayoutScrollLabel(const char *id, double right, double center, double red, double green, double blue);
 bool flowsNativeTerminalFocus(const char *id);
 bool flowsNativeTerminalClaimInput(const char *id);
 void flowsNativeTerminalClose(const char *id);
@@ -148,6 +149,12 @@ func setNativeTerminalBounds(id string, x, y, width, height float64) error {
 		return errors.New("native terminal not found")
 	}
 	return nil
+}
+
+func layoutNativeScrollLabel(id string, right, center, red, green, blue float64) {
+	cid := C.CString(id)
+	defer C.free(unsafe.Pointer(cid))
+	C.flowsNativeTerminalLayoutScrollLabel(cid, C.double(right), C.double(center), C.double(red), C.double(green), C.double(blue))
 }
 
 func focusNativeTerminal(id string) error {

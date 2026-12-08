@@ -212,7 +212,10 @@ test('uses the native terminal bridge without opening a duplicate canvas attach'
     window.mockDesktop.emit('flows:terminal-native:native:attempt-1', { type: 'input_owner', owner_id: 'other', is_owner: false })
   })
   await expect(terminal.getByText('Native Ghostty')).toBeVisible()
-  await expect(terminal.getByText(/↑ 12 lines back/)).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.mockDesktop.calls.some(
+    c => c.action === 'layoutNativeScrollLabel' && c.args[0] === 'native:attempt-1',
+  ))).toBe(true)
+  await expect(terminal.getByText(/↑ 12 lines back/)).toHaveCount(0)
   await expect(terminal.getByText(/Viewing · input owned by another terminal/)).toBeVisible()
 
   await terminal.getByRole('button', { name: 'Claim input' }).click()

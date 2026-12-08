@@ -79,6 +79,12 @@ func (a *App) SetNativeTerminalBounds(id string, x, y, width, height float64) er
 	return setNativeTerminalBounds(id, x, y, width, height)
 }
 
+func (a *App) LayoutNativeScrollLabel(id string, right, center, red, green, blue float64) {
+	if _, ok := a.nativeTerminals.Load(id); ok {
+		layoutNativeScrollLabel(id, right, center, red, green, blue)
+	}
+}
+
 func (a *App) FocusNativeTerminal(id string) error {
 	if _, ok := a.nativeTerminals.Load(id); !ok {
 		return errors.New("terminal closed")
