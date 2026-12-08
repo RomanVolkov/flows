@@ -805,6 +805,10 @@ for (const [query, name] of [['analytics', 'Tokens by day'], ['help', 'Keyboard 
     await input.press('Enter')
     await expect(page.getByRole('dialog', {name, exact:true})).toBeVisible()
     await expect(page.getByRole('dialog', {name:'Command palette'})).toHaveCount(0)
+    if (query === 'analytics') {
+      await page.keyboard.press('Meta+w')
+      await expect(page.getByRole('dialog', {name, exact:true})).toHaveCount(0)
+    }
   })
 }
 

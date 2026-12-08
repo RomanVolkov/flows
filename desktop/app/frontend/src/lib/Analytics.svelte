@@ -83,6 +83,12 @@
   )
 
   function key(e: KeyboardEvent) {
+    if (e.metaKey && e.key.toLowerCase() === 'w') {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      onclose()
+      return
+    }
     if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
@@ -91,7 +97,7 @@
   }
 </script>
 
-<svelte:window onkeydown={key} />
+<svelte:window onkeydowncapture={key} />
 
 <div class="overlay" role="dialog" aria-label="Tokens by day">
   <section class="panel">
