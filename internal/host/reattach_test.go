@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -853,4 +855,652 @@ func TestAttachNativeOwnershipScrollSyncAndDetach(t *testing.T) {
 	if !strings.Contains(out, "SAW:bye") {
 		t.Fatalf("expected SAW:bye in native PTY output, got %q", out)
 	}
+}
+
+type countingSnapshotState struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	snapshotData []byte
+	snapshotErr  error
+	calls        int
+}
+
+func (s *countingSnapshotState) Feed(data []byte, _ *os.File) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf.Write(data)
+}
+
+func (s *countingSnapshotState) Resize(pty.Winsize) error { return nil }
+
+func (s *countingSnapshotState) Replay() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.buf.Bytes()...), nil
+}
+
+func (s *countingSnapshotState) SnapshotFrame() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if s.snapshotErr != nil {
+		return nil, s.snapshotErr
+	}
+	return append([]byte(nil), s.snapshotData...), nil
+}
+
+func (s *countingSnapshotState) setSnapshot(data []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshotData = append([]byte(nil), data...)
+	s.snapshotErr = err
+}
+
+func (s *countingSnapshotState) snapshotCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func readOutputUntil(t *testing.T, ctx context.Context, conn *AttachConn, want string) {
+	t.Helper()
+	var buf bytes.Buffer
+	for {
+		f, err := conn.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame waiting for %q (got %q): %v", want, buf.String(), err)
+		}
+		if f.Kind == FrameOutput {
+			buf.Write(f.Payload)
+			if strings.Contains(buf.String(), want) {
+				return
+			}
+		}
+	}
+}
+
+func waitPendingFrame(t *testing.T, w *screenWriter, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if string(w.pendingCopy()) == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("pending screen frame = %q, want %q", string(w.pendingCopy()), want)
+}
+
+func waitScreenFrozen(t *testing.T, h *Host) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		frozen := h.screenFrozen
+		h.mu.Unlock()
+		if frozen {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for host to freeze screen captures for exit drain")
+}
+
+func TestScreenPersistenceBlockedWriterAllowsLiveTrafficAndCoalescesPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	stateDir := t.TempDir()
+	sock := testSocketPath(t)
+	state := &countingSnapshotState{snapshotData: []byte(`{"frame":1}`)}
+
+	firstStarted := make(chan struct{})
+	unblockFirst := make(chan struct{})
+	writeDone := make(chan string, 8)
+	var startOnce sync.Once
+
+	h, err := Start(ctx, Config{
+		SessionID:             "sess-blocked-screen",
+		AttemptID:             "att-blocked-screen",
+		StateDir:              stateDir,
+		SocketPath:            sock,
+		Command:               "/bin/sh",
+		Args:                  []string{"-c", "stty -echo; echo READY; while IFS= read -r line; do echo ECHO:$line; [ \"$line\" = \"quit\" ] && break; done"},
+		State:                 state,
+		screenPersistInterval: 5 * time.Millisecond,
+		screenWrite: func(path string, data []byte, perm os.FileMode) error {
+			payload := string(data)
+			first := false
+			startOnce.Do(func() {
+				first = true
+				close(firstStarted)
+			})
+			if first {
+				select {
+				case <-unblockFirst:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			err := writeFileAtomic(path, data, perm)
+			writeDone <- payload
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		select {
+		case <-unblockFirst:
+		default:
+			close(unblockFirst)
+		}
+		_ = h.RequestStop(500 * time.Millisecond)
+		_ = h.Close()
+	}()
+
+	raw, err := DialAttach(ctx, sock, "sess-blocked-screen", AttachOptions{ClientID: "raw-1"})
+	if err != nil {
+		t.Fatalf("DialAttach: %v", err)
+	}
+	defer raw.Close()
+
+	// Wait until attach is ready and the first periodic preview write is blocked in flight.
+	for {
+		f, err := raw.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame handshake: %v", err)
+		}
+		if f.Kind == FrameInputOwner {
+			break
+		}
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first preview write to start")
+	}
+
+	// While write #1 is blocked, host input and raw attachment output must continue unimpeded.
+	if err := raw.WriteInput(ctx, []byte("ping\n")); err != nil {
+		t.Fatalf("WriteInput while write blocked: %v", err)
+	}
+	readOutputUntil(t, ctx, raw, "ECHO:ping")
+
+	// Queue multiple newer previews while write #1 is still blocked; the newest pending frame must win.
+	state.setSnapshot([]byte(`{"frame":2}`), nil)
+	if err := raw.WriteInput(ctx, []byte("step2\n")); err != nil {
+		t.Fatalf("WriteInput step2: %v", err)
+	}
+	readOutputUntil(t, ctx, raw, "ECHO:step2")
+	waitPendingFrame(t, h.screenWriter, `{"frame":2}`)
+
+	state.setSnapshot([]byte(`{"frame":3}`), nil)
+	if err := raw.WriteInput(ctx, []byte("step3\n")); err != nil {
+		t.Fatalf("WriteInput step3: %v", err)
+	}
+	readOutputUntil(t, ctx, raw, "ECHO:step3")
+	waitPendingFrame(t, h.screenWriter, `{"frame":3}`)
+
+	state.setSnapshot([]byte(`{"frame":4}`), nil)
+	if err := raw.WriteInput(ctx, []byte("step4\n")); err != nil {
+		t.Fatalf("WriteInput step4: %v", err)
+	}
+	readOutputUntil(t, ctx, raw, "ECHO:step4")
+	waitPendingFrame(t, h.screenWriter, `{"frame":4}`)
+
+	// Unblock write #1 and verify write #1 and then only the newest pending frame ({"frame":4}) are persisted.
+	close(unblockFirst)
+	got1 := <-writeDone
+	got2 := <-writeDone
+	if got1 != `{"frame":1}` {
+		t.Fatalf("first persisted frame = %q, want {\"frame\":1}", got1)
+	}
+	if got2 != `{"frame":4}` {
+		t.Fatalf("second persisted frame = %q, want {\"frame\":4}", got2)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(stateDir, "screen.json"))
+	if err != nil {
+		t.Fatalf("ReadFile screen.json: %v", err)
+	}
+	if string(onDisk) != `{"frame":4}` {
+		t.Fatalf("screen.json on disk = %q, want {\"frame\":4}", string(onDisk))
+	}
+
+	if err := raw.WriteInput(ctx, []byte("quit\n")); err != nil {
+		t.Fatalf("WriteInput quit: %v", err)
+	}
+	h.Wait()
+}
+
+func TestScreenCaptureRateLimitedWhileDiskWriteBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	stateDir := t.TempDir()
+	sock := testSocketPath(t)
+	state := &countingSnapshotState{snapshotData: []byte(`{"frame":1}`)}
+
+	firstStarted := make(chan struct{})
+	unblockFirst := make(chan struct{})
+	var startOnce sync.Once
+
+	h, err := Start(ctx, Config{
+		SessionID:             "sess-rate-limit",
+		AttemptID:             "att-rate-limit",
+		StateDir:              stateDir,
+		SocketPath:            sock,
+		Command:               "/bin/sh",
+		Args:                  []string{"-c", "stty -echo; echo READY; while IFS= read -r line; do echo ECHO:$line; [ \"$line\" = \"quit\" ] && break; done"},
+		State:                 state,
+		screenPersistInterval: time.Hour,
+		screenWrite: func(path string, data []byte, perm os.FileMode) error {
+			first := false
+			startOnce.Do(func() {
+				first = true
+				close(firstStarted)
+			})
+			if first {
+				select {
+				case <-unblockFirst:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return writeFileAtomic(path, data, perm)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		select {
+		case <-unblockFirst:
+		default:
+			close(unblockFirst)
+		}
+		_ = h.RequestStop(500 * time.Millisecond)
+		_ = h.Close()
+	}()
+
+	raw, err := DialAttach(ctx, sock, "sess-rate-limit", AttachOptions{ClientID: "raw-1"})
+	if err != nil {
+		t.Fatalf("DialAttach: %v", err)
+	}
+	defer raw.Close()
+	for {
+		f, err := raw.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame handshake: %v", err)
+		}
+		if f.Kind == FrameInputOwner {
+			break
+		}
+	}
+
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first preview write to start")
+	}
+
+	// Produce repeated output across several 16ms pumpScreen ticks while write #1 is blocked.
+	for _, msg := range []string{"a", "b", "c"} {
+		if err := raw.WriteInput(ctx, []byte(msg+"\n")); err != nil {
+			t.Fatalf("WriteInput %s: %v", msg, err)
+		}
+		readOutputUntil(t, ctx, raw, "ECHO:"+msg)
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if calls := state.snapshotCalls(); calls != 1 {
+		t.Fatalf("SnapshotFrame calls while write blocked = %d, want 1", calls)
+	}
+
+	close(unblockFirst)
+	if err := raw.WriteInput(ctx, []byte("quit\n")); err != nil {
+		t.Fatalf("WriteInput quit: %v", err)
+	}
+	h.Wait()
+}
+
+func TestScreenPersistenceExitWithOlderWriteInFlight(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	stateDir := t.TempDir()
+	sock := testSocketPath(t)
+	state := &countingSnapshotState{snapshotData: []byte(`{"frame":"old-in-flight"}`)}
+
+	firstStarted := make(chan struct{})
+	unblockFirst := make(chan struct{})
+	var startOnce sync.Once
+	var writesMu sync.Mutex
+	var writes []string
+	var finalPersisted atomic.Bool
+
+	h, err := Start(ctx, Config{
+		SessionID:             "sess-exit-inflight",
+		AttemptID:             "att-exit-inflight",
+		StateDir:              stateDir,
+		SocketPath:            sock,
+		Command:               "/bin/sh",
+		Args:                  []string{"-c", "stty -echo; echo READY; while IFS= read -r line; do echo ECHO:$line; [ \"$line\" = \"quit\" ] && break; done"},
+		State:                 state,
+		screenPersistInterval: 5 * time.Millisecond,
+		screenWrite: func(path string, data []byte, perm os.FileMode) error {
+			payload := string(data)
+			first := false
+			startOnce.Do(func() {
+				first = true
+				close(firstStarted)
+			})
+			if first {
+				select {
+				case <-unblockFirst:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			err := writeFileAtomic(path, data, perm)
+			writesMu.Lock()
+			writes = append(writes, payload)
+			writesMu.Unlock()
+			if payload == `{"frame":"final"}` {
+				finalPersisted.Store(true)
+			}
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		select {
+		case <-unblockFirst:
+		default:
+			close(unblockFirst)
+		}
+		_ = h.RequestStop(500 * time.Millisecond)
+		_ = h.Close()
+	}()
+
+	raw, err := DialAttach(ctx, sock, "sess-exit-inflight", AttachOptions{ClientID: "raw-1"})
+	if err != nil {
+		t.Fatalf("DialAttach: %v", err)
+	}
+	defer raw.Close()
+	for {
+		f, err := raw.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame handshake: %v", err)
+		}
+		if f.Kind == FrameInputOwner {
+			break
+		}
+	}
+
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight preview write")
+	}
+
+	// Queue an intermediate periodic frame while write #1 is still blocked.
+	state.setSnapshot([]byte(`{"frame":"superseded"}`), nil)
+	if err := raw.WriteInput(ctx, []byte("mid\n")); err != nil {
+		t.Fatalf("WriteInput mid: %v", err)
+	}
+	readOutputUntil(t, ctx, raw, "ECHO:mid")
+	waitPendingFrame(t, h.screenWriter, `{"frame":"superseded"}`)
+
+	// Exit the child with the older write still in flight; final frame must replace the pending slot.
+	state.setSnapshot([]byte(`{"frame":"final"}`), nil)
+	if err := raw.WriteInput(ctx, []byte("quit\n")); err != nil {
+		t.Fatalf("WriteInput quit: %v", err)
+	}
+	waitScreenFrozen(t, h)
+	waitPendingFrame(t, h.screenWriter, `{"frame":"final"}`)
+
+	// During the drain (while write #1 is still blocked):
+	// 1. PreviewFrame and Preview must remain responsive and serve the final frame/replay.
+	previewDone := make(chan []byte, 1)
+	go func() {
+		previewDone <- h.PreviewFrame()
+	}()
+	select {
+	case got := <-previewDone:
+		if string(got) != `{"frame":"final"}` {
+			t.Fatalf("PreviewFrame during drain = %q, want {\"frame\":\"final\"}", string(got))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("PreviewFrame blocked while screen writer drained")
+	}
+	if replay := string(h.Preview()); !strings.Contains(replay, "ECHO:mid") {
+		t.Fatalf("Preview replay during drain = %q, want ECHO:mid", replay)
+	}
+
+	// 2. Host must not close h.done or broadcast FrameExit before the final write finishes.
+	select {
+	case <-h.done:
+		t.Fatal("host closed lifecycle channel before final screen write finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	exitObserved := make(chan bool, 1)
+	go func() {
+		for {
+			f, err := raw.ReadFrame(ctx)
+			if err != nil {
+				exitObserved <- false
+				return
+			}
+			if f.Kind == FrameExit {
+				exitObserved <- finalPersisted.Load()
+				return
+			}
+		}
+	}()
+	select {
+	case <-exitObserved:
+		t.Fatal("host published FrameExit before final screen write finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Unblock write #1; final write must finish before FrameExit and h.done.
+	close(unblockFirst)
+
+	select {
+	case persistedBeforeExit := <-exitObserved:
+		if !persistedBeforeExit {
+			t.Fatal("FrameExit arrived before final screen write completed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for FrameExit after unblocking writer")
+	}
+
+	rec := h.Wait()
+	if rec.Status != "exited" {
+		t.Fatalf("final status = %q, want exited", rec.Status)
+	}
+	select {
+	case <-h.screenWriter.done:
+	default:
+		t.Fatal("screen writer did not terminate before h.Wait returned")
+	}
+
+	writesMu.Lock()
+	gotWrites := append([]string(nil), writes...)
+	writesMu.Unlock()
+	if len(gotWrites) != 2 || gotWrites[0] != `{"frame":"old-in-flight"}` || gotWrites[1] != `{"frame":"final"}` {
+		t.Fatalf("persisted frames = %v, want [old-in-flight final]", gotWrites)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(stateDir, "screen.json"))
+	if err != nil {
+		t.Fatalf("ReadFile screen.json: %v", err)
+	}
+	if string(onDisk) != `{"frame":"final"}` {
+		t.Fatalf("screen.json on disk = %q, want {\"frame\":\"final\"}", string(onDisk))
+	}
+}
+
+func TestScreenPersistenceFinalCaptureFallbackAndWriteErrors(t *testing.T) {
+	t.Run("fallback to saved preview when final capture fails", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		stateDir := t.TempDir()
+		sock := testSocketPath(t)
+		state := &countingSnapshotState{snapshotData: []byte(`{"frame":"saved"}`)}
+		saved := make(chan struct{}, 1)
+
+		h, err := Start(ctx, Config{
+			SessionID:             "sess-fallback",
+			AttemptID:             "att-fallback",
+			StateDir:              stateDir,
+			SocketPath:            sock,
+			Command:               "/bin/sh",
+			Args:                  []string{"-c", "stty -echo; echo READY; IFS= read -r _; exit 0"},
+			State:                 state,
+			screenPersistInterval: 5 * time.Millisecond,
+			screenWrite: func(path string, data []byte, perm os.FileMode) error {
+				err := writeFileAtomic(path, data, perm)
+				if err == nil {
+					select {
+					case saved <- struct{}{}:
+					default:
+					}
+				}
+				return err
+			},
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer h.Close()
+
+		select {
+		case <-saved:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial preview save")
+		}
+
+		// Fail final capture; PreviewFrame must fall back to the saved screen.json.
+		state.setSnapshot(nil, errors.New("snapshot failed"))
+		if err := h.DeliverPrompt("done"); err != nil {
+			t.Fatalf("DeliverPrompt: %v", err)
+		}
+		h.Wait()
+
+		if got := string(h.PreviewFrame()); got != `{"frame":"saved"}` {
+			t.Fatalf("PreviewFrame fallback = %q, want {\"frame\":\"saved\"}", got)
+		}
+	})
+
+	t.Run("shutdown completes and logs when preview writes fail", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		prevOut := log.Writer()
+		log.SetOutput(&lockedWriter{mu: &logMu, w: &logBuf})
+		t.Cleanup(func() { log.SetOutput(prevOut) })
+
+		stateDir := t.TempDir()
+		sock := testSocketPath(t)
+		state := &countingSnapshotState{snapshotData: []byte(`{"frame":"first"}`)}
+		firstStarted := make(chan struct{})
+		unblockFirst := make(chan struct{})
+		var startOnce sync.Once
+		var attempts atomic.Int32
+
+		h, err := Start(ctx, Config{
+			SessionID:             "sess-write-err",
+			AttemptID:             "att-write-err",
+			StateDir:              stateDir,
+			SocketPath:            sock,
+			Command:               "/bin/sh",
+			Args:                  []string{"-c", "stty -echo; echo READY; IFS= read -r _; exit 0"},
+			State:                 state,
+			screenPersistInterval: 5 * time.Millisecond,
+			screenWrite: func(path string, data []byte, perm os.FileMode) error {
+				attempts.Add(1)
+				first := false
+				startOnce.Do(func() {
+					first = true
+					close(firstStarted)
+				})
+				if first {
+					select {
+					case <-unblockFirst:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return errors.New("disk full")
+			},
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() {
+			select {
+			case <-unblockFirst:
+			default:
+				close(unblockFirst)
+			}
+			_ = h.Close()
+		}()
+
+		select {
+		case <-firstStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for first failing write")
+		}
+
+		state.setSnapshot([]byte(`{"frame":"final-err"}`), nil)
+		if err := h.DeliverPrompt("done"); err != nil {
+			t.Fatalf("DeliverPrompt: %v", err)
+		}
+		waitScreenFrozen(t, h)
+		waitPendingFrame(t, h.screenWriter, `{"frame":"final-err"}`)
+
+		// Final preview remains accessible during drain even though writes will fail.
+		if got := string(h.PreviewFrame()); got != `{"frame":"final-err"}` {
+			t.Fatalf("PreviewFrame during failing drain = %q, want {\"frame\":\"final-err\"}", got)
+		}
+
+		close(unblockFirst)
+		rec := h.Wait()
+		if rec.Status != "exited" {
+			t.Fatalf("final status = %q, want exited", rec.Status)
+		}
+		select {
+		case <-h.screenWriter.done:
+		default:
+			t.Fatal("screen writer did not terminate after write failure")
+		}
+		if attempts.Load() < 2 {
+			t.Fatalf("write attempts = %d, want at least 2 (in-flight + final)", attempts.Load())
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logged, "terminal screen write failed") || !strings.Contains(logged, "disk full") {
+			t.Fatalf("host log = %q, want screen write failure details", logged)
+		}
+	})
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

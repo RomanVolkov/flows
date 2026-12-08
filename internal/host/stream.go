@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -346,14 +347,21 @@ func (h *Host) serveAttach(w http.ResponseWriter, r *http.Request, preview bool)
 func (h *Host) handleClientFrame(clientID string, frame Frame, reply func(Frame) error) error {
 	switch frame.Kind {
 	case FrameInput:
+		start := time.Now()
 		h.mu.Lock()
+		wait := time.Since(start)
 		isOwner := h.ownerID == clientID
 		seq := h.record.StreamSeq
 		h.mu.Unlock()
 		if !isOwner {
 			return reply(controlFrame(ControlMessage{Type: "fenced", Reason: "not_input_owner"}, seq))
 		}
+		writeStart := time.Now()
 		_, err := h.pty.Write(frame.Payload)
+		write := time.Since(writeStart)
+		if wait >= slowTerminalOperation || write >= slowTerminalOperation {
+			log.Printf("terminal input start=%s lock_wait=%s pty_write=%s", start.Format(time.RFC3339Nano), wait, write)
+		}
 		return err
 	case FrameSize:
 		h.mu.Lock()

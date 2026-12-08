@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -30,10 +31,12 @@ import (
 )
 
 const (
-	defaultCols    = 80
-	defaultRows    = 24
-	maxScrollback  = 256 * 1024
-	screenInterval = 16 * time.Millisecond
+	defaultCols           = 80
+	defaultRows           = 24
+	maxScrollback         = 256 * 1024
+	screenInterval        = 16 * time.Millisecond
+	screenPersistInterval = 2 * time.Second
+	slowTerminalOperation = 25 * time.Millisecond
 )
 
 var (
@@ -139,6 +142,10 @@ type Config struct {
 	Cols          uint16
 	Rows          uint16
 	State         terminal.TerminalState
+
+	// Unexported test hooks for deterministic screen persistence tests.
+	screenWrite           func(path string, data []byte, perm os.FileMode) error
+	screenPersistInterval time.Duration
 }
 
 // Host owns a child PTY process, its WebSocket attach endpoint, bounded scrollback,
@@ -149,8 +156,8 @@ type Host struct {
 	recordPath    string
 	snapshotPath  string
 	screenPath    string
-	screenSaved   time.Time
 	screenWake    chan struct{}
+	screenWriter  *screenWriter
 	exitPath      string
 	pty           *os.File
 	cmd           *exec.Cmd
@@ -158,14 +165,17 @@ type Host struct {
 	server        *http.Server
 	checkoutReady chan struct{}
 
-	mu         sync.Mutex
-	record     Record
-	scrollback []byte
-	observers  map[string]*attachObserver
-	ownerID    string
-	ownerEpoch uint64
-	finished   bool
-	done       chan struct{}
+	mu             sync.Mutex
+	record         Record
+	scrollback     []byte
+	screenCaptured time.Time
+	finalScreen    []byte
+	screenFrozen   bool
+	observers      map[string]*attachObserver
+	ownerID        string
+	ownerEpoch     uint64
+	finished       bool
+	done           chan struct{}
 }
 
 // Start launches the child process in a new PTY, persists host and child identity
@@ -297,7 +307,9 @@ func Start(ctx context.Context, cfg Config) (*Host, error) {
 		},
 	}
 
-	if _, ok := cfg.State.(interface{ RenderFrame(bool) ([]byte, error) }); ok {
+	_, hasRender := cfg.State.(interface{ RenderFrame(bool) ([]byte, error) })
+	_, hasSnapshot := cfg.State.(interface{ SnapshotFrame() ([]byte, error) })
+	if hasRender || hasSnapshot {
 		h.screenWake = make(chan struct{}, 1)
 	}
 
@@ -310,6 +322,10 @@ func Start(ctx context.Context, cfg Config) (*Host, error) {
 		return nil, fmt.Errorf("persist host identity: %w", err)
 	}
 	close(h.checkoutReady)
+
+	if hasSnapshot {
+		h.screenWriter = newScreenWriter(h.screenPath, cfg.screenWrite, os.Getenv("FLOWS_TRACE_TERMINAL") == "1")
+	}
 
 	h.server = &http.Server{
 		Handler:           h.handler(),
@@ -524,18 +540,31 @@ func (h *Host) run(ctx context.Context) {
 
 	now := time.Now().UnixNano()
 	h.mu.Lock()
+	h.flushScreenLocked(false)
+	finalFrame, _ := h.captureScreenLocked(true)
+	if len(finalFrame) > 0 {
+		h.finalScreen = finalFrame
+	}
+	h.screenFrozen = true
+	snap := h.snapshotLocked()
+	h.cfg.State = nil
+	h.scrollback = snap
+	if h.screenWriter != nil {
+		h.screenWriter.finish(finalFrame)
+	}
+	h.mu.Unlock()
+
+	if h.screenWriter != nil {
+		h.screenWriter.wait()
+	}
+	_ = writeFileAtomic(h.snapshotPath, snap, 0600)
+
+	h.mu.Lock()
 	h.finished = true
 	h.record.Status = "exited"
 	h.record.ExitCode = &exitCode
 	h.record.ExitSignal = exitSignal
 	h.record.ExitedAt = now
-
-	h.flushScreenLocked(false)
-	h.persistScreenLocked(true)
-	snap := h.snapshotLocked()
-	h.cfg.State = nil
-	h.scrollback = snap
-	_ = writeFileAtomic(h.snapshotPath, snap, 0600)
 
 	receipt := ExitReceipt{
 		SessionID:  h.record.SessionID,
@@ -594,6 +623,7 @@ func (h *Host) publishOutput(data []byte) {
 
 // pumpScreen coalesces PTY reads before copying changed cells out of Ghostty.
 func (h *Host) pumpScreen() {
+	traceSnapshots := os.Getenv("FLOWS_TRACE_TERMINAL") == "1"
 	ticker := time.NewTicker(screenInterval)
 	defer ticker.Stop()
 	for {
@@ -608,9 +638,22 @@ func (h *Host) pumpScreen() {
 		case <-ticker.C:
 		}
 		h.mu.Lock()
+		if h.screenFrozen {
+			h.mu.Unlock()
+			return
+		}
+		start := time.Now()
 		h.flushScreenLocked(false)
-		h.persistScreenLocked(false)
+		render := time.Since(start)
+		frame, snapshot := h.captureScreenLocked(false)
 		h.mu.Unlock()
+		if len(frame) > 0 {
+			h.screenWriter.enqueue(frame)
+		}
+		held := render + snapshot
+		if held >= slowTerminalOperation || (traceSnapshots && snapshot > 0) {
+			log.Printf("terminal screen pump start=%s render=%s snapshot=%s", start.Format(time.RFC3339Nano), render, snapshot)
+		}
 	}
 }
 
@@ -648,35 +691,165 @@ func (h *Host) Preview() []byte {
 // PreviewFrame returns a full libghostty render-state frame for canvas previews.
 func (h *Host) PreviewFrame() []byte {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	state, ok := h.cfg.State.(interface{ SnapshotFrame() ([]byte, error) })
-	if ok {
-		frame, err := state.SnapshotFrame()
-		if err == nil && len(frame) > 0 {
-			return frame
+	if h.cfg.State != nil {
+		if state, ok := h.cfg.State.(interface{ SnapshotFrame() ([]byte, error) }); ok {
+			frame, err := state.SnapshotFrame()
+			if err == nil && len(frame) > 0 {
+				h.mu.Unlock()
+				return frame
+			}
 		}
 	}
-	frame, _ := os.ReadFile(h.screenPath)
+	if len(h.finalScreen) > 0 {
+		frame := append([]byte(nil), h.finalScreen...)
+		h.mu.Unlock()
+		return frame
+	}
+	screenPath := h.screenPath
+	h.mu.Unlock()
+	frame, _ := os.ReadFile(screenPath)
 	return frame
 }
 
-// persistScreenLocked keeps Carson-compatible cell frames for right-panel previews after the
-// live host is no longer in memory. The snapshot path is distinct from snapshot.bin, which keeps
-// the ANSI replay used to resume a conversation.
-func (h *Host) persistScreenLocked(final bool) {
-	if h.cfg.State == nil || (!final && time.Since(h.screenSaved) < 2*time.Second) {
-		return
+// captureScreenLocked captures an immutable Carson-compatible cell frame for right-panel previews
+// without performing disk I/O under the host mutex. Capture is rate-limited by the last capture
+// time so a slow or blocked disk cannot increase capture frequency.
+func (h *Host) captureScreenLocked(final bool) ([]byte, time.Duration) {
+	if h.cfg.State == nil || h.screenFrozen || (!final && !h.screenCaptured.IsZero() && time.Since(h.screenCaptured) < h.screenPersistEvery()) {
+		return nil, 0
 	}
 	state, ok := h.cfg.State.(interface{ SnapshotFrame() ([]byte, error) })
 	if !ok {
-		return
+		return nil, 0
 	}
+	start := time.Now()
 	frame, err := state.SnapshotFrame()
+	snapshot := time.Since(start)
 	if err != nil || len(frame) == 0 {
+		return nil, snapshot
+	}
+	h.screenCaptured = time.Now()
+	return append([]byte(nil), frame...), snapshot
+}
+
+func (h *Host) screenPersistEvery() time.Duration {
+	if h.cfg.screenPersistInterval > 0 {
+		return h.cfg.screenPersistInterval
+	}
+	return screenPersistInterval
+}
+
+// screenWriter persists preview frames off the host mutex using one goroutine
+// and a single pending slot so newer frames supersede older unsaved ones.
+type screenWriter struct {
+	path           string
+	write          func(path string, data []byte, perm os.FileMode) error
+	traceSnapshots bool
+
+	mu      sync.Mutex
+	pending []byte
+	hasWork bool
+	closed  bool
+	notify  chan struct{}
+	done    chan struct{}
+}
+
+func newScreenWriter(path string, write func(path string, data []byte, perm os.FileMode) error, traceSnapshots bool) *screenWriter {
+	if write == nil {
+		write = writeFileAtomic
+	}
+	w := &screenWriter{
+		path:           path,
+		write:          write,
+		traceSnapshots: traceSnapshots,
+		notify:         make(chan struct{}, 1),
+		done:           make(chan struct{}),
+	}
+	go w.loop()
+	return w
+}
+
+func (w *screenWriter) enqueue(frame []byte) {
+	if w == nil || len(frame) == 0 {
 		return
 	}
-	if writeFileAtomic(h.screenPath, frame, 0600) == nil {
-		h.screenSaved = time.Now()
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.pending = frame
+	w.hasWork = true
+	w.mu.Unlock()
+	w.signal()
+}
+
+func (w *screenWriter) finish(finalFrame []byte) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if len(finalFrame) > 0 {
+		w.pending = finalFrame
+		w.hasWork = true
+	}
+	w.closed = true
+	w.mu.Unlock()
+	w.signal()
+}
+
+func (w *screenWriter) wait() {
+	if w == nil {
+		return
+	}
+	<-w.done
+}
+
+func (w *screenWriter) pendingCopy() []byte {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.hasWork {
+		return nil
+	}
+	return append([]byte(nil), w.pending...)
+}
+
+func (w *screenWriter) signal() {
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (w *screenWriter) loop() {
+	defer close(w.done)
+	for {
+		w.mu.Lock()
+		if !w.hasWork {
+			if w.closed {
+				w.mu.Unlock()
+				return
+			}
+			w.mu.Unlock()
+			<-w.notify
+			continue
+		}
+		frame := w.pending
+		w.pending = nil
+		w.hasWork = false
+		w.mu.Unlock()
+
+		start := time.Now()
+		err := w.write(w.path, frame, 0600)
+		dur := time.Since(start)
+		if err != nil {
+			log.Printf("terminal screen write failed start=%s disk_write=%s err=%v", start.Format(time.RFC3339Nano), dur, err)
+		} else if dur >= slowTerminalOperation || w.traceSnapshots {
+			log.Printf("terminal screen write start=%s disk_write=%s", start.Format(time.RFC3339Nano), dur)
+		}
 	}
 }
 
