@@ -392,8 +392,10 @@ static int gRunStatus = 0;
             drag.mockWindow = w1;
             @try {
                 // 1. Verify Metal layer-hosting was not broken.
-                if (!v1.layer) {
-                    fprintf(stderr, "FAIL dragdrop: v1.layer is nil\n");
+                [v1 startRenderMetrics];
+                FlowsTerminalMetricsSummary *metrics = [v1 stopRenderMetrics];
+                if (!v1.layer || !metrics.metalLayerAttached) {
+                    fprintf(stderr, "FAIL dragdrop: Metal layer not attached on v1\n");
                     ok = NO;
                 }
 

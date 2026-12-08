@@ -421,6 +421,9 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
         self.ownerID = [evt[@"owner_id"] isKindOfClass:NSString.class] ? evt[@"owner_id"] : @"";
         BOOL isOwner = [evt[@"is_owner"] boolValue];
         self.inputOwner = isOwner;
+        if (!isOwner) {
+            [self setDropHighlighted:NO];
+        }
         if (self.onInputOwnerChanged) self.onInputOwnerChanged(isOwner);
     } else if ([type isEqualToString:@"fenced"]) {
         NSString *reason = [evt[@"reason"] isKindOfClass:NSString.class] ? evt[@"reason"] : @"unknown";
@@ -806,7 +809,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
     NSMutableString *result = [NSMutableString stringWithCapacity:path.length];
     for (NSUInteger i = 0; i < path.length; i++) {
         unichar c = [path characterAtIndex:i];
-        if (c < 128 && strchr(kEscapeChars, (char)c) != NULL) {
+        if (c > 0 && c < 128 && strchr(kEscapeChars, (char)c) != NULL) {
             [result appendFormat:@"\\%C", c];
         } else {
             [result appendFormat:@"%C", c];
@@ -881,15 +884,19 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 
 - (void)setDropHighlighted:(BOOL)highlighted {
     if (_dropHighlighted == highlighted) return;
-    _dropHighlighted = highlighted;
     CALayer *layer = self.layer;
-    if (!layer) return;
+    if (!layer) {
+        if (!highlighted) _dropHighlighted = NO;
+        return;
+    }
+    _dropHighlighted = highlighted;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (highlighted) {
         __block CGColorRef borderColor = NULL;
         [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-            borderColor = CGColorRetain([NSColor.controlAccentColor colorWithAlphaComponent:0.85].CGColor);
+            CGColorRef c = [NSColor.controlAccentColor colorWithAlphaComponent:0.85].CGColor;
+            if (c) borderColor = CGColorRetain(c);
         }];
         layer.borderWidth = 2.0;
         layer.borderColor = borderColor;
