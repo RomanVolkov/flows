@@ -813,6 +813,45 @@ for (const [query, name] of [['analytics', 'Tokens by day'], ['help', 'Keyboard 
   })
 }
 
+test('pans canvas by holding right button on empty space without opening context menu', async ({ page, launch }) => {
+  await launch(running)
+  const canvas = page.locator('.canvas canvas')
+  const box = (await canvas.boundingBox())!
+  const emptyX = box.x + 16
+  const emptyY = box.y + 16
+  const centerX = box.x + box.width / 2
+  const centerY = box.y + box.height / 2
+
+  // Right-button press on the centered node must not enter panning mode.
+  await page.mouse.move(centerX, centerY)
+  await page.mouse.down({ button: 'right' })
+  await expect(canvas).not.toHaveClass(/panning/)
+  await page.mouse.up({ button: 'right' })
+
+  // Right-button press & drag on empty space enters panning/grabbing, suppresses contextmenu, and shifts the node.
+  await page.mouse.move(emptyX, emptyY)
+  await page.mouse.down({ button: 'right' })
+  await expect(canvas).toHaveClass(/panning/)
+  const prevented = await canvas.evaluate((el, pt) => {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: pt.x, clientY: pt.y, button: 2 })
+    return !el.dispatchEvent(ev)
+  }, { x: emptyX, y: emptyY })
+  expect(prevented).toBe(true)
+
+  const dx = 180
+  const dy = 120
+  await page.mouse.move(emptyX + dx, emptyY + dy, { steps: 4 })
+  await expect(canvas).toHaveClass(/grabbing/)
+  await page.mouse.up({ button: 'right' })
+  await expect(canvas).not.toHaveClass(/panning/)
+
+  // Clicking the old node center hits empty space; clicking the shifted position selects the node.
+  await page.mouse.click(centerX, centerY)
+  await expect(page.getByRole('heading', { name: 'Review changes' })).toHaveCount(0)
+  await page.mouse.click(centerX + dx, centerY + dy)
+  await expect(page.getByRole('heading', { name: 'Review changes' })).toBeVisible()
+})
+
 for (const archive of [false,true]) {
   test('explicitly replaces an installed '+(archive?'archive':'folder')+' from import preview',async ({page,launch})=>{
     await launch()

@@ -95,9 +95,10 @@
     return () => ro.disconnect()
   })
 
-  // A drag selects the nodes in its rectangle; with space held (or the middle button) it pans.
-  // Two fingers on the trackpad pan too (wheel).
+  // A drag selects the nodes in its rectangle; with space held, middle button, or right button
+  // on empty space it pans. Two fingers on the trackpad pan too (wheel).
   let space = $state(false)
+  let suppressContextMenu = false
   let drag = $state<{
     pan: boolean; x: number; y: number; sx: number; sy: number; moved: boolean; additive: boolean
     move?: Offsets // the nodes a drag on one of them moves, and where they were
@@ -108,19 +109,31 @@
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
   function down(e: PointerEvent) {
-    touched = true
-    if (e.button !== 0 && e.button !== 1) return
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return
+    suppressContextMenu = false
     const p = at(e)
-    const additive = e.shiftKey || e.metaKey
-    const panning = space || e.button === 1
-    drag = { pan: panning, x: e.clientX, y: e.clientY, sx: p.x, sy: p.y, moved: false, additive }
     const q = toLayout(view, p.x, p.y)
-    const id = panning || additive ? undefined : hit(l, q.x, q.y)
+    const hitId = hit(l, q.x, q.y)
+    if (e.button === 2 && hitId) return
+    touched = true
+    const additive = e.button === 0 && (e.shiftKey || e.metaKey)
+    const panning = space || e.button === 1 || e.button === 2
+    if (e.button === 2) suppressContextMenu = true
+    drag = { pan: panning, x: e.clientX, y: e.clientY, sx: p.x, sy: p.y, moved: false, additive }
+    const id = panning || additive ? undefined : hitId
     if (id) { // a drag on a node moves it, with the rest of the selection when it is in it
       const ids = roots(graph, selection.includes(id) ? selection : [id])
       drag.move = Object.fromEntries(ids.map((m) => [m, offsets[m] ?? l.own?.get(m) ?? { x: 0, y: 0 }])) // one that followed its maker starts from there
     }
     canvas.setPointerCapture(e.pointerId)
+  }
+  function contextmenu(e: MouseEvent) {
+    const p = at(e)
+    const q = toLayout(view, p.x, p.y)
+    if (suppressContextMenu || drag?.pan || !hit(l, q.x, q.y)) {
+      suppressContextMenu = false
+      e.preventDefault()
+    }
   }
   function move(e: PointerEvent) {
     if (!drag) return
@@ -242,6 +255,7 @@
   onpointermove={move}
   onpointerup={up}
   onpointercancel={up}
+  oncontextmenu={contextmenu}
   class:panning={space || drag?.pan}
   class:grabbing={drag?.pan && drag.moved}
   onwheel={wheel}

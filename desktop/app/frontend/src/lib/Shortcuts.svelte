@@ -17,7 +17,7 @@
       shortcuts: [
         ['↑ ↓ ← →', 'Select nearby node'],
         ['F', 'Fit view'],
-        ['Space + drag', 'Pan view'],
+        ['Space / Right-drag', 'Pan view'],
         ['⌘ + scroll', 'Zoom view'],
         ['⌘ A', 'Select all nodes'],
         ['⌘ X', 'Remove finished graphs'],
