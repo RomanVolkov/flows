@@ -292,19 +292,7 @@ func (a *App) Follow() {
 				}
 				continue
 			}
-			err = c.Follow(ctx, client.WorkspaceObserver{
-				Reset: func(view store.Workspace, _ []string) { a.publishWorkspace(ctx, c, view) },
-				Apply: func(store.Event) {
-					view, err := c.Workspace(ctx)
-					if err != nil {
-						a.connection(false, err)
-						return
-					}
-					a.publishWorkspace(ctx, c, view)
-				},
-				Connected: func(ok bool, err error) { a.connection(ok, err) },
-			})
-			c.Close()
+			err = a.followConnection(ctx, c)
 			if ctx.Err() != nil {
 				return
 			}
@@ -316,6 +304,35 @@ func (a *App) Follow() {
 			}
 		}
 	}()
+}
+
+func (a *App) followConnection(ctx context.Context, c *client.Client) error {
+	defer c.Close()
+	connCtx, cancelConn := context.WithCancel(ctx)
+	coalescer := newSnapshotCoalescer(connCtx, defaultSnapshotCoalesceWindow, func(flushCtx context.Context) {
+		view, err := c.Workspace(flushCtx)
+		if err != nil {
+			if flushCtx.Err() == nil {
+				a.connection(false, err)
+			}
+			return
+		}
+		a.publishWorkspace(flushCtx, c, view)
+	})
+	defer coalescer.Close()
+	defer cancelConn()
+
+	return c.Follow(connCtx, client.WorkspaceObserver{
+		Reset: func(view store.Workspace, _ []string) {
+			coalescer.FlushNow(func() {
+				a.publishWorkspace(connCtx, c, view)
+			})
+		},
+		Apply: func(store.Event) {
+			coalescer.Trigger()
+		},
+		Connected: func(ok bool, err error) { a.connection(ok, err) },
+	})
 }
 
 func waitForRetry(ctx context.Context) bool {
