@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fromSnapshot, type Edge, type Node } from '../graph'
-import { anchor, hit, layout, MAX_ROW, R, shift, within, type Box } from './layout'
+import { anchor, createLayoutCache, hit, layout, MAX_ROW, R, shift, topologyKey, within, type Box, type Offsets } from './layout'
 
 let t = 0
 const node = (id: string, extra: Partial<Node> = {}): Node => ({
@@ -247,4 +247,73 @@ it('handles 1,100-node layout and bottom-pinned shift with full GAP_Y clearance'
   expect(overlap(m0, mBottom)).toBe(false)
   // Verify full GAP_Y (24px) clearance between the colliding components.
   expect(mBottom.y - (m0.y + m0.h)).toBeGreaterThanOrEqual(24 - 1e-6)
+})
+
+describe('topologyKey and createLayoutCache', () => {
+  it('stays invariant across non-structural updates and changes on structural edits', () => {
+    const empty1 = graph([])
+    const empty2 = graph([])
+    expect(topologyKey(empty1)).toBe(topologyKey(empty2))
+
+    const nA = node('a', { created: '2026-12-11T00:00:01Z', title: 'Old', state: 'pending', label: 'l1' })
+    const nB = node('b', { created: '2026-12-11T00:00:02Z', parent: undefined })
+    const g1 = graph([nA, nB], [{ from: 'a', to: 'b', reason: undefined }, { from: 'a', to: 'ghost' }])
+
+    // Non-structural changes (state, title, label, updated, sessions, undefined vs '', dangling edges) keep same key.
+    const g2 = fromSnapshot({
+      seq: 2,
+      nodes: [
+        { ...nA, title: 'Renamed', state: 'running', label: 'l2', updated: '2026-12-11T00:01:00Z' },
+        { ...nB, parent: '' },
+      ],
+      edges: [{ from: 'a', to: 'b', reason: '' }],
+      sessions: [{ id: 's1', node: 'a', agent: 'agy', mode: 'pty', dir: '/tmp', started: '2026-12-11T00:00:01Z' }],
+    })
+    expect(topologyKey(g2)).toBe(topologyKey(g1))
+
+    // Structural changes alter the key.
+    expect(topologyKey(graph([{ ...nA, kind: 'group' }, nB], [{ from: 'a', to: 'b' }]))).not.toBe(topologyKey(g1))
+    expect(topologyKey(graph([nA, { ...nB, parent: 'a' }], [{ from: 'a', to: 'b' }]))).not.toBe(topologyKey(g1))
+    expect(topologyKey(graph([nA, { ...nB, created: '2026-12-11T00:00:09Z' }], [{ from: 'a', to: 'b' }]))).not.toBe(topologyKey(g1))
+    expect(topologyKey(graph([nA, nB], [{ from: 'a', to: 'b', reason: 'retry' }]))).not.toBe(topologyKey(g1))
+
+    // Edge order affects maker selection in shift(), so reordered edges change the key.
+    const nC = node('c', { created: '2026-12-11T00:00:03Z' })
+    const order1 = graph([nA, nB, nC], [{ from: 'a', to: 'c' }, { from: 'b', to: 'c' }])
+    const order2 = graph([nA, nB, nC], [{ from: 'b', to: 'c' }, { from: 'a', to: 'c' }])
+    expect(topologyKey(order1)).not.toBe(topologyKey(order2))
+  })
+
+  it('reuses cached base and shifted layouts on non-structural updates even with offsets', () => {
+    const cache = createLayoutCache()
+    const nA = node('a', { created: '2026-12-11T00:00:01Z', state: 'running', title: 'Alpha' })
+    const nB = node('b', { created: '2026-12-11T00:00:02Z', state: 'pending', title: 'Beta' })
+    const g1 = graph([nA, nB], [{ from: 'a', to: 'b' }])
+    const offsets: Offsets = { a: { x: 80, y: 40 } }
+
+    const base1 = cache.base(g1)
+    const shifted1 = cache.shifted(base1, offsets)
+
+    // Non-structural snapshot update: both base and shifted return exact cached references.
+    const g2 = graph([{ ...nA, state: 'done', title: 'Alpha done' }, { ...nB, state: 'running' }], [{ from: 'a', to: 'b' }])
+    const base2 = cache.base(g2)
+    const shifted2 = cache.shifted(base2, offsets)
+    expect(base2).toBe(base1)
+    expect(shifted2).toBe(shifted1)
+
+    // Changing offsets recomputes shifted while keeping base cached.
+    const offsets2: Offsets = { a: { x: 120, y: 40 } }
+    const shifted3 = cache.shifted(base2, offsets2)
+    expect(shifted3).not.toBe(shifted2)
+    expect(shifted3.boxes.get('a')!.x).toBe(base1.boxes.get('a')!.x + 120)
+
+    // Adding a node changes topology and recomputes both base and shifted.
+    const nC = node('c', { created: '2026-12-11T00:00:03Z' })
+    const g3 = graph([nA, nB, nC], [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }])
+    const base3 = cache.base(g3)
+    const shifted4 = cache.shifted(base3, offsets2)
+    expect(base3).not.toBe(base2)
+    expect(shifted4).not.toBe(shifted3)
+    expect(shifted4.boxes.has('c')).toBe(true)
+  })
 })

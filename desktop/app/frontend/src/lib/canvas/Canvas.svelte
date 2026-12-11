@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import type { Graph } from '../graph'
-  import { hit, layout, shift, within, type Offsets } from './layout'
-  import { draw, moving, type Colors, type Band } from './render'
+  import { createLayoutCache, hit, topologyKey, within, type Offsets } from './layout'
+  import { draw, hasVisibleSpinner, type Colors, type Band } from './render'
   import { banded, click, dirOf, near, nearest, roots } from './select'
   import { monoStack, stateColors, theme } from '../theme'
   import { centerOn, fit, onWheel, pan, reveal, toLayout, zoomAt, type View } from './view'
@@ -42,8 +42,13 @@
     offsets = kept
     try { localStorage.setItem('flows.canvas.positions', JSON.stringify(kept)) } catch { /* storage unavailable */ }
   }
-  const base = $derived(layout(graph))
-  const l = $derived(shift(base, graph, offsets))
+  const layoutCache = createLayoutCache()
+  const topoKey = $derived(topologyKey(graph))
+  const base = $derived.by(() => {
+    void topoKey
+    return layoutCache.base(untrack(() => graph))
+  })
+  const l = $derived(layoutCache.shifted(base, offsets))
   export function centerNode(id: string) {
     const box = l.boxes.get(id)
     const viewport = canvas.parentElement
@@ -57,10 +62,11 @@
     attention: $theme.palette[5], bg: $theme.background,
   })
 
-  // while a node works its arc goes round: redraw about 30 times a second, and only then
+  // while a visible node works its arc goes round: redraw about 30 times a second, and only then
   let now = $state(0)
+  const spinning = $derived(hasVisibleSpinner(l, graph, view, w, h))
   $effect(() => {
-    if (!moving(graph)) return
+    if (!spinning) return
     let id = 0, last = 0
     const step = (t: number) => {
       if (t - last > 33) {

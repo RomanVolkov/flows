@@ -177,6 +177,49 @@ function parts(g: Graph): (Edge & { part: true })[] {
   return out
 }
 
+// topologyKey summarizes only the fields of Graph that affect layout() and shift()
+// (node IDs, parents, kinds, creation timestamps, and valid edges in order).
+export function topologyKey(g: Graph): string {
+  const order = (a: Node, b: Node) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id)
+  const nodes = [...g.nodes.values()].sort(order)
+  const parts: string[] = []
+  for (const n of nodes) {
+    parts.push(`${n.id}\x1f${n.parent ?? ''}\x1f${n.kind}\x1f${n.created}`)
+  }
+  parts.push('\x1d')
+  for (const e of g.edges) {
+    if (!g.nodes.has(e.from) || !g.nodes.has(e.to)) continue
+    parts.push(`${e.from}\x1f${e.to}\x1f${e.reason ?? ''}`)
+  }
+  return parts.join('\x1e')
+}
+
+export function createLayoutCache() {
+  let baseKey = ''
+  let baseGraph: Graph | undefined
+  let baseLayout: Layout | undefined
+  let shiftedBase: Layout | undefined
+  let shiftedOffsets: Offsets | undefined
+  let shiftedLayout: Layout | undefined
+  return {
+    base(g: Graph): Layout {
+      const key = topologyKey(g)
+      if (baseLayout && key === baseKey) return baseLayout
+      baseKey = key
+      baseGraph = g
+      baseLayout = layout(g)
+      return baseLayout
+    },
+    shifted(b: Layout, offsets: Offsets, g?: Graph): Layout {
+      if (shiftedLayout && shiftedBase === b && shiftedOffsets === offsets) return shiftedLayout
+      shiftedBase = b
+      shiftedOffsets = offsets
+      shiftedLayout = shift(b, baseGraph ?? g!, offsets)
+      return shiftedLayout
+    },
+  }
+}
+
 export function layout(g: Graph): Layout {
   const order = (a: Node, b: Node) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id)
   const nodes = [...g.nodes.values()].sort(order)
