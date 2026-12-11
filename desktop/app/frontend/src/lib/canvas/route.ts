@@ -1,8 +1,9 @@
 // Route around padded node outlines using visible corners of obstructing rectangles.
 export interface Point { x: number; y: number }
 export interface Obstacle { left: number; top: number; right: number; bottom: number }
+export type ObstacleQuery = (minX: number, minY: number, maxX: number, maxY: number) => Obstacle[]
 
-function crosses(a: Point, b: Point, box: Obstacle): boolean {
+export function crosses(a: Point, b: Point, box: Obstacle): boolean {
   // Intersect the open x/y slabs with the segment. Touching a corner or following a side is OK.
   let start = 0, end = 1
   for (const [p, delta, low, high] of [
@@ -51,11 +52,25 @@ function shortestPath(from: Point, to: Point, boxes: Obstacle[]): Point[] {
   return path.reverse()
 }
 
-export function route(from: Point, to: Point, obstacles: Obstacle[]): Point[] {
+export function route(from: Point, to: Point, obstacles: Obstacle[] | ObstacleQuery): Point[] {
   let path = [from, to]
   const known = new Set<Obstacle>()
+  const query = typeof obstacles === 'function' ? obstacles : undefined
   while (path.length) {
-    const blockers = obstacles.filter(box => !known.has(box) &&
+    let candidates: Obstacle[]
+    if (query) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (const pt of path) {
+        if (pt.x < minX) minX = pt.x
+        if (pt.y < minY) minY = pt.y
+        if (pt.x > maxX) maxX = pt.x
+        if (pt.y > maxY) maxY = pt.y
+      }
+      candidates = query(minX, minY, maxX, maxY)
+    } else {
+      candidates = obstacles as Obstacle[]
+    }
+    const blockers = candidates.filter(box => !known.has(box) &&
       path.some((point, i) => i > 0 && crosses(path[i - 1], point, box)))
     if (!blockers.length) break
     for (const box of blockers) known.add(box)

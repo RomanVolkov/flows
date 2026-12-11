@@ -2,7 +2,7 @@
 // (each child no sibling leads to), and each connected graph is laid out in layers from left to right
 // along the edges; separate graphs and single nodes are stacked vertically. Pure functions: the canvas
 // draws what they return.
-import { route, type Point } from './route'
+import { crosses, route, type Obstacle, type Point } from './route'
 import type { Edge, Graph, Node } from '../graph'
 
 export const R = 22 // radius of a node
@@ -79,18 +79,73 @@ function rim(b: Box, kind: string | undefined, toward: { x: number; y: number })
   return { x: c.x + ux * t, y: c.y + uy * t }
 }
 
+const ROUTE_CELL = 256
+
 function routedLines(links: Layout['links'], boxes: Map<string, Box>, g: Graph): Line[] {
-  const obstacles = [...boxes.values()].map(b => {
+  type IndexedObstacle = Obstacle & { id: string; idx: number }
+  const grid = new Map<number, Map<number, IndexedObstacle[]>>()
+  let count = 0
+  for (const b of boxes.values()) {
     const c = anchor(b), pad = RIM + 3
-    return {id: b.id, left: c.x - pad, right: c.x + pad, top: c.y - pad, bottom: c.y + pad}
-  })
+    const obs: IndexedObstacle = { id: b.id, idx: count++, left: c.x - pad, right: c.x + pad, top: c.y - pad, bottom: c.y + pad }
+    const x0 = Math.floor(obs.left / ROUTE_CELL), x1 = Math.floor(obs.right / ROUTE_CELL)
+    const y0 = Math.floor(obs.top / ROUTE_CELL), y1 = Math.floor(obs.bottom / ROUTE_CELL)
+    for (let cx = x0; cx <= x1; cx++) {
+      let col = grid.get(cx)
+      if (!col) grid.set(cx, (col = new Map()))
+      for (let cy = y0; cy <= y1; cy++) {
+        let bucket = col.get(cy)
+        if (!bucket) col.set(cy, (bucket = []))
+        bucket.push(obs)
+      }
+    }
+  }
+  const stamps = new Int32Array(count)
+  let stamp = 0
+  const query = (minX: number, minY: number, maxX: number, maxY: number, skipA: string, skipB: string): Obstacle[] => {
+    const s = ++stamp
+    const out: Obstacle[] = []
+    const x0 = Math.floor(minX / ROUTE_CELL), x1 = Math.floor(maxX / ROUTE_CELL)
+    const y0 = Math.floor(minY / ROUTE_CELL), y1 = Math.floor(maxY / ROUTE_CELL)
+    for (let cx = x0; cx <= x1; cx++) {
+      const col = grid.get(cx)
+      if (!col) continue
+      for (let cy = y0; cy <= y1; cy++) {
+        const bucket = col.get(cy)
+        if (!bucket) continue
+        for (let i = 0; i < bucket.length; i++) {
+          const obs = bucket[i]
+          if (stamps[obs.idx] === s) continue
+          stamps[obs.idx] = s
+          if (obs.id === skipA || obs.id === skipB) continue
+          if (obs.right >= minX && obs.left <= maxX && obs.bottom >= minY && obs.top <= maxY) {
+            out.push(obs)
+          }
+        }
+      }
+    }
+    return out
+  }
+
   const lines: Line[] = []
   for (const edge of links) {
     const a = boxes.get(edge.from), b = boxes.get(edge.to)
     if (!a || !b || a === b) continue
     const start = anchor(a), end = anchor(b)
     if (start.x === end.x && start.y === end.y) continue
-    const path = route(start, end, obstacles.filter(o => o.id !== a.id && o.id !== b.id))
+    const minX = Math.min(start.x, end.x), maxX = Math.max(start.x, end.x)
+    const minY = Math.min(start.y, end.y), maxY = Math.max(start.y, end.y)
+    const initial = query(minX, minY, maxX, maxY, a.id, b.id)
+    let obstructed = false
+    for (let i = 0; i < initial.length; i++) {
+      if (crosses(start, end, initial[i])) {
+        obstructed = true
+        break
+      }
+    }
+    const path = obstructed
+      ? route(start, end, (x0, y0, x1, y1) => query(x0, y0, x1, y1, a.id, b.id))
+      : [start, end]
     if (path.length < 2) continue
     const p = rim(a, g.nodes.get(a.id)?.kind, path[1])
     const q = rim(b, g.nodes.get(b.id)?.kind, path[path.length - 2])
@@ -350,29 +405,46 @@ export function shift(l: Layout, g: Graph, offsets: Offsets): Layout {
     const sortedIds = [...ids].sort(cmpId)
     const compBoxes = ids.map((id) => boxes.get(id)!)
     const pinned = ids.some((id) => Boolean(offsets[id]))
-    const minY = Math.min(...compBoxes.map((b) => b.y))
-    const minX = Math.min(...compBoxes.map((b) => b.x))
-    return { ids, firstId: sortedIds[0], pinned, minY, minX }
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+    for (const b of compBoxes) {
+      if (b.x < left) left = b.x
+      if (b.x + b.w > right) right = b.x + b.w
+      if (b.y < top) top = b.y
+      if (b.y + b.h > bottom) bottom = b.y + b.h
+    }
+    return { ids, boxes: compBoxes, firstId: sortedIds[0], pinned, left, right, top, bottom }
   })
   compList.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    if (a.pinned) return a.minY - b.minY || a.minX - b.minX || cmpId(a.firstId, b.firstId)
+    if (a.pinned) return a.top - b.top || a.left - b.left || cmpId(a.firstId, b.firstId)
     return cmpId(a.firstId, b.firstId)
   })
-  const placedBoxes: Box[] = []
+  const placedComps: { boxes: Box[]; left: number; right: number; top: number; bottom: number }[] = []
+  let maxPlacedBottom = -Infinity
   for (const comp of compList) {
-    const compBoxes = comp.ids.map((id) => boxes.get(id)!)
-    for (let i = 0; i < 1000; i++) {
-      let dy = 0
-      for (const b of compBoxes) {
-        for (const o of placedBoxes) {
-          if (hits(b, o)) dy = Math.max(dy, o.y + o.h + GAP_Y - b.y)
+    if (comp.top < maxPlacedBottom + GAP_Y) {
+      for (let i = 0; i < 1000; i++) {
+        let dy = 0
+        for (let p = 0; p < placedComps.length; p++) {
+          const pc = placedComps[p]
+          if (comp.left >= pc.right + GAP_Y || pc.left >= comp.right + GAP_Y ||
+              comp.top >= pc.bottom + GAP_Y || pc.top >= comp.bottom + GAP_Y) {
+            continue
+          }
+          for (const b of comp.boxes) {
+            for (const o of pc.boxes) {
+              if (hits(b, o)) dy = Math.max(dy, o.y + o.h + GAP_Y - b.y)
+            }
+          }
         }
+        if (dy <= 0) break
+        for (const b of comp.boxes) b.y += dy
+        comp.top += dy
+        comp.bottom += dy
       }
-      if (dy <= 0) break
-      for (const b of compBoxes) b.y += dy
     }
-    placedBoxes.push(...compBoxes)
+    placedComps.push({ boxes: comp.boxes, left: comp.left, right: comp.right, top: comp.top, bottom: comp.bottom })
+    if (comp.bottom > maxPlacedBottom) maxPlacedBottom = comp.bottom
   }
   const lines = routedLines(l.links, boxes, g)
   let w = 0, h = 0

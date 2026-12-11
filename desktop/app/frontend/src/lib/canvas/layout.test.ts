@@ -209,3 +209,42 @@ it('routes a shortcut around the middle node and returns to a straight line afte
   expect(Math.abs(bends[0].y - middle.y)).toBeGreaterThan(R)
   expect(edge(shift(layoutBefore,g,{b:{x:0,y:160},c:{x:0,y:0}})).bends).toHaveLength(0)
 })
+
+it('routes around multiple obstacles at negative coordinates via the spatial grid', () => {
+  const g = graph(['a', 'b', 'c', 'd'].map(id => node(id)), [
+    { from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'd' }, { from: 'a', to: 'd' },
+  ])
+  const base = layout(g)
+  // Shift the whole chain deeply into negative coordinates.
+  const shifted = shift(base, g, { a: { x: -2000, y: -1500 } })
+  const shortcut = shifted.lines.find(e => e.from === 'a' && e.to === 'd')!
+  expect(shortcut.bends.length).toBeGreaterThanOrEqual(2)
+  const bAnchor = anchor(shifted.boxes.get('b')!)
+  const cAnchor = anchor(shifted.boxes.get('c')!)
+  expect(shortcut.bends.some(pt => Math.abs(pt.y - bAnchor.y) > R)).toBe(true)
+  expect(shortcut.bends.some(pt => Math.abs(pt.y - cAnchor.y) > R)).toBe(true)
+})
+
+it('handles 1,100-node layout and bottom-pinned shift with full GAP_Y clearance', () => {
+  const nodes: Node[] = []
+  const edges: Edge[] = []
+  for (let i = 0; i < 1100; i++) {
+    nodes.push(node(`n${i}`))
+    if (i % 5 !== 0) edges.push({ from: `n${i - 1}`, to: `n${i}` })
+  }
+  const g = graph(nodes, edges)
+  const t0 = performance.now()
+  const base = layout(g)
+  const bottom = base.boxes.get('n1095')!
+  // Pin the first node directly onto a node near the bottom (y > 25,000) to exercise worst-case AABB checks.
+  const first = base.boxes.get('n0')!
+  const shifted = shift(base, g, { n0: { x: bottom.x - first.x, y: bottom.y - first.y } })
+  const elapsed = performance.now() - t0
+  expect(elapsed).toBeLessThan(1000)
+
+  const m0 = shifted.boxes.get('n0')!
+  const mBottom = shifted.boxes.get('n1095')!
+  expect(overlap(m0, mBottom)).toBe(false)
+  // Verify full GAP_Y (24px) clearance between the colliding components.
+  expect(mBottom.y - (m0.y + m0.h)).toBeGreaterThanOrEqual(24 - 1e-6)
+})
