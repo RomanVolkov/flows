@@ -102,6 +102,25 @@ func TestSnapshotCoalescerFlushNowCancelsPendingAndSerializesInFlight(t *testing
 		}
 	})
 
+	t.Run("subsequent Trigger after FlushNow still flushes", func(t *testing.T) {
+		flushed := make(chan struct{}, 2)
+		c := newSnapshotCoalescer(context.Background(), 20*time.Millisecond, func(context.Context) {
+			flushed <- struct{}{}
+		})
+		defer c.Close()
+
+		// Initial Reset (FlushNow) when idle leaves a cancelPending token that
+		// must not swallow a later Apply trigger.
+		c.FlushNow(func() {})
+		c.Trigger()
+
+		select {
+		case <-flushed:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for Trigger after FlushNow")
+		}
+	})
+
 	t.Run("serializes with in-flight flush", func(t *testing.T) {
 		flushStarted := make(chan struct{})
 		releaseFlush := make(chan struct{})

@@ -349,7 +349,12 @@ func waitForRetry(ctx context.Context) bool {
 func (a *App) publishWorkspace(ctx context.Context, c *client.Client, view store.Workspace) {
 	var sessions []localapi.SessionSummary
 	if err := c.JSON(ctx, http.MethodGet, "/v1/sessions", "", &sessions); err != nil {
-		a.connection(false, err)
+		if ctx.Err() == nil {
+			a.connection(false, err)
+		}
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	a.publishNotifications(ctx, c)

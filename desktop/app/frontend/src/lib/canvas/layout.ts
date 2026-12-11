@@ -184,7 +184,7 @@ export function topologyKey(g: Graph): string {
   const nodes = [...g.nodes.values()].sort(order)
   const parts: string[] = []
   for (const n of nodes) {
-    parts.push(`${n.id}\x1f${n.parent ?? ''}\x1f${n.kind}\x1f${n.created}`)
+    parts.push(`${n.id}\x1f${parentOf(g, n.id)}\x1f${n.kind}\x1f${n.created}`)
   }
   parts.push('\x1d')
   for (const e of g.edges) {
@@ -202,8 +202,7 @@ export function createLayoutCache() {
   let shiftedOffsets: Offsets | undefined
   let shiftedLayout: Layout | undefined
   return {
-    base(g: Graph): Layout {
-      const key = topologyKey(g)
+    base(g: Graph, key = topologyKey(g)): Layout {
       if (baseLayout && key === baseKey) return baseLayout
       baseKey = key
       baseGraph = g
@@ -484,6 +483,7 @@ export function shift(l: Layout, g: Graph, offsets: Offsets): Layout {
         for (const b of comp.boxes) b.y += dy
         comp.top += dy
         comp.bottom += dy
+        if (comp.top >= maxPlacedBottom + GAP_Y) break
       }
     }
     placedComps.push({ boxes: comp.boxes, left: comp.left, right: comp.right, top: comp.top, bottom: comp.bottom })

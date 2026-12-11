@@ -236,14 +236,19 @@ it('handles 1,100-node layout and bottom-pinned shift with full GAP_Y clearance'
   const t0 = performance.now()
   const base = layout(g)
   const bottom = base.boxes.get('n1095')!
-  // Pin the first node directly onto a node near the bottom (y > 25,000) to exercise worst-case AABB checks.
+  // Pin one node onto the bottom chain and another past y = 120,000 to exercise large-coordinate
+  // spatial-grid routing and worst-case AABB checks.
   const first = base.boxes.get('n0')!
-  const shifted = shift(base, g, { n0: { x: bottom.x - first.x, y: bottom.y - first.y } })
+  const shifted = shift(base, g, {
+    n0: { x: bottom.x - first.x, y: bottom.y - first.y },
+    n5: { x: 0, y: 120000 },
+  })
   const elapsed = performance.now() - t0
   expect(elapsed).toBeLessThan(1000)
 
   const m0 = shifted.boxes.get('n0')!
   const mBottom = shifted.boxes.get('n1095')!
+  expect(shifted.boxes.get('n5')!.y).toBeGreaterThan(100000)
   expect(overlap(m0, mBottom)).toBe(false)
   // Verify full GAP_Y (24px) clearance between the colliding components.
   expect(mBottom.y - (m0.y + m0.h)).toBeGreaterThanOrEqual(24 - 1e-6)

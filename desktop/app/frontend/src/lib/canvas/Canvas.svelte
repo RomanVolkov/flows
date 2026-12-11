@@ -44,10 +44,7 @@
   }
   const layoutCache = createLayoutCache()
   const topoKey = $derived(topologyKey(graph))
-  const base = $derived.by(() => {
-    void topoKey
-    return layoutCache.base(untrack(() => graph))
-  })
+  const base = $derived.by(() => layoutCache.base(untrack(() => graph), topoKey))
   const l = $derived(layoutCache.shifted(base, offsets))
   export function centerNode(id: string) {
     const box = l.boxes.get(id)
