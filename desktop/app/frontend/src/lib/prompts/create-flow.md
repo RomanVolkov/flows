@@ -12,6 +12,7 @@ Discover the trigger, input and unit of work, what counts as done, and where a p
 
 Use read-only catalog lookups during the interview when they can settle a question. Look up actual operation IDs with `flows catalog list --json` and inspect inputs and outputs with `flows catalog describe <operation-id> --json`. Identify missing operations and decide which workflow owns them.
 
+- Keep the graph compact by making each node a cohesive unit of work rather than a single shell command or API call. When 2–3 consecutive deterministic steps always run together with no human decision, branch, watch, or separate retry boundary between them, combine them into one tool/action node (for example, merge `commit` → `push` → `open MR` into a single idempotent `publish_mr` action that returns the MR ID/URL directly, instead of splitting them and adding an extra `check MR is opened` node). Keep nodes separate across real boundaries: human approvals, tool-to-agent handoffs, conditional forks, fan-out, bounded watches (such as observing an MR after publishing it), or expensive steps that should retry independently.
 - Give repeatable API calls, status checks, event observation, filtering, and side effects to tool nodes. Reuse suitable existing shared operations. Put new workflow-specific operations into one private Go module by default. Propose a new shared tool when you can identify another workflow that would reuse the same operation contract. Record its input, output, and what happens on retry.
 - Every tool node should return a concise, human-readable `summary` output for the Flows inspector. Include useful identifiers and direct links when available (for example, the repository pulled or ticket fetched); report meaningful outcomes and counts. Keep raw logs, full API payloads, and verbose diagnostics out of `summary`; retain structured fields separately when downstream nodes need them.
 - Give judgment and code changes to agent nodes using `core.harness`. Specify what evidence each agent receives, which files or revision it may act on, the expected result, and how the next node can verify it.
@@ -21,7 +22,7 @@ Use read-only catalog lookups during the interview when they can settle a questi
 
 ## Review the design before implementation
 
-When the interview is complete, show the workflow goal and a table with one row per node. Include the trigger and dependencies, who runs the node, inputs and outputs (including the concise inspector `summary` for each tool node), and the completion or retry rule. Group the work explicitly:
+When the interview is complete, check whether any 2–3 adjacent tool steps can be collapsed into one cohesive node without hiding a decision, watch, or retry boundary, then show the workflow goal and a table with one row per node. Include the trigger and dependencies, who runs the node, inputs and outputs (including the concise inspector `summary` for each tool node), and the completion or retry rule. Group the work explicitly:
 
 1. **Existing tools to reuse.** List each catalog operation ID, the node that calls it, and required CLIs, credentials, and provider access.
 2. **Actions and shared tools to implement.** List each missing operation and whether it is private or shared, its inputs and outputs, side effects, retry behavior, prerequisites, and a read-only or local check.
