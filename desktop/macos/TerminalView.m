@@ -107,9 +107,14 @@ static double percentileMs(NSArray<NSNumber *> *sorted, double p) {
 @property(nonatomic, strong, nullable) CADisplayLink *displayLink;
 @property(nonatomic, strong, nullable) CALayer *observedLayer;
 @property(nonatomic) BOOL dropHighlighted;
+@property(nonatomic) BOOL pendingDisplaySync;
+@property(nonatomic) BOOL displayObserversRegistered;
 - (void)recordRenderSubmission;
 - (void)handleScrollbarUpdate:(ghostty_action_scrollbar_s)sb;
 - (void)handleTitleUpdate:(NSString *)title;
+- (void)handleDisplayConfigurationChanged;
+- (void)unregisterDisplayObservers;
+- (void)registerDisplayObserversForWindow:(nullable NSWindow *)window;
 - (BOOL)pasteText:(NSString *)text;
 - (BOOL)canAcceptDrag:(id<NSDraggingInfo>)sender;
 - (void)setDropHighlighted:(BOOL)highlighted;
@@ -277,7 +282,77 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 }
 
 - (void)dealloc {
+    [self unregisterDisplayObservers];
     [self detach];
+}
+
+- (void)unregisterDisplayObservers {
+    if (!self.displayObserversRegistered) return;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    self.displayObserversRegistered = NO;
+}
+
+- (void)registerDisplayObserversForWindow:(nullable NSWindow *)window {
+    [self unregisterDisplayObservers];
+    if (!window) return;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self
+           selector:@selector(handleDisplayNotification:)
+               name:NSApplicationDidChangeScreenParametersNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(handleDisplayNotification:)
+               name:NSWindowDidChangeScreenNotification
+             object:window];
+    [nc addObserver:self
+           selector:@selector(handleDisplayNotification:)
+               name:NSWindowDidChangeBackingPropertiesNotification
+             object:window];
+    [nc addObserver:self
+           selector:@selector(handleDisplayNotification:)
+               name:NSWindowDidResizeNotification
+             object:window];
+    [nc addObserver:self
+           selector:@selector(handleDisplayNotification:)
+               name:NSWindowDidEndLiveResizeNotification
+             object:window];
+    self.displayObserversRegistered = YES;
+}
+
+- (void)viewWillMoveToWindow:(nullable NSWindow *)newWindow {
+    [super viewWillMoveToWindow:newWindow];
+    [self unregisterDisplayObservers];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (self.window) {
+        [self registerDisplayObserversForWindow:self.window];
+        [self handleDisplayConfigurationChanged];
+    }
+}
+
+- (void)handleDisplayNotification:(NSNotification *)notification {
+    (void)notification;
+    [self handleDisplayConfigurationChanged];
+}
+
+- (void)handleDisplayConfigurationChanged {
+    [self syncSize];
+    if (self.onDisplayChanged) self.onDisplayChanged();
+    if (self.pendingDisplaySync) return;
+    self.pendingDisplaySync = YES;
+    // macOS display reconfiguration and backingScaleFactor updates can settle
+    // asynchronously after the initial notification (see ghostty#2731).
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        TerminalView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.pendingDisplaySync = NO;
+        if (!strongSelf.window) return;
+        [strongSelf syncSize];
+        if (strongSelf.onDisplayChanged) strongSelf.onDisplayChanged();
+    });
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -295,7 +370,7 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
-    [self syncSize];
+    [self handleDisplayConfigurationChanged];
 }
 
 - (void)setFrameSize:(NSSize)size {
@@ -304,14 +379,30 @@ static void writeClipboardCallback(void *context, ghostty_clipboard_e clipboard,
 }
 
 - (void)syncSize {
-    if (!self.surface || !self.window) return;
-    NSSize pixels = [self convertSizeToBacking:self.bounds.size];
+    if (!self.window) return;
+    double windowScale = self.window.backingScaleFactor;
+    if (windowScale <= 0) windowScale = 1.0;
+    if (self.layer) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (self.layer.contentsScale != windowScale) {
+            self.layer.contentsScale = windowScale;
+        }
+        [CATransaction commit];
+    }
+    if (!self.surface) return;
+    NSSize boundsSize = self.bounds.size;
+    if (boundsSize.width <= 0 || boundsSize.height <= 0) return;
+    NSSize pixels = [self convertSizeToBacking:boundsSize];
     if (pixels.width <= 0 || pixels.height <= 0) return;
-    double scale = self.window.backingScaleFactor;
+    double xScale = pixels.width / boundsSize.width;
+    double yScale = pixels.height / boundsSize.height;
+    if (xScale <= 0) xScale = windowScale;
+    if (yScale <= 0) yScale = windowScale;
     NSNumber *display = self.window.screen.deviceDescription[@"NSScreenNumber"];
     if (display) ghostty_surface_set_display_id(self.surface, display.unsignedIntValue);
-    ghostty_surface_set_content_scale(self.surface, scale, scale);
-    ghostty_surface_set_size(self.surface, (uint32_t)pixels.width, (uint32_t)pixels.height);
+    ghostty_surface_set_content_scale(self.surface, xScale, yScale);
+    ghostty_surface_set_size(self.surface, (uint32_t)llround(pixels.width), (uint32_t)llround(pixels.height));
     ghostty_surface_refresh(self.surface);
 }
 

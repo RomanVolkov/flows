@@ -193,6 +193,9 @@
             case 'fenced':
               status = `Input fenced: ${evt.reason || 'not input owner'}`
               break
+            case 'display_changed':
+              scheduleFit()
+              break
             case 'close_requested':
             case 'exit':
               onclose()
@@ -247,6 +250,20 @@
     const ro = new ResizeObserver(scheduleFit)
     ro.observe(box)
     window.addEventListener('resize', scheduleFit)
+    let dprQuery: MediaQueryList | undefined
+    function onDprChange() {
+      if (stopped) return
+      watchDpr()
+      scheduleFit()
+      schedule()
+    }
+    function watchDpr() {
+      dprQuery?.removeEventListener('change', onDprChange)
+      if (typeof window.matchMedia !== 'function') return
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      dprQuery.addEventListener('change', onDprChange)
+    }
+    watchDpr()
     input.focus()
     return () => {
       stopped = true
@@ -255,6 +272,7 @@
       cancelAnimationFrame(fitFrame)
       ro.disconnect()
       window.removeEventListener('resize', scheduleFit)
+      dprQuery?.removeEventListener('change', onDprChange)
       if (terminalId) api.Detach(terminalId).catch(() => {})
     }
   })

@@ -131,6 +131,9 @@ bool flowsNativeTerminalOpen(const char *cid, const char *cexe, const char *csoc
         view.onCloseShortcut = ^{
             flowsNativeTerminalDispatchEvent(viewID.UTF8String, "close_requested", NULL, NULL, NULL, 0, 0, false);
         };
+        view.onDisplayChanged = ^{
+            flowsNativeTerminalDispatchEvent(viewID.UTF8String, "display_changed", NULL, NULL, NULL, 0, 0, false);
+        };
 
         [contentView addSubview:view positioned:NSWindowAbove relativeTo:nil];
         if (![view attachWithExecutable:exe

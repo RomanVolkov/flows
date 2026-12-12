@@ -52,6 +52,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onScrollbar)(uint64_t total, uint64_t offset, uint64_t len);
 @property(nonatomic, copy, nullable) void (^onTitle)(NSString *title);
 @property(nonatomic, copy, nullable) void (^onCloseShortcut)(void);
+@property(nonatomic, copy, nullable) void (^onDisplayChanged)(void);
 
 + (NSString *)shellEscapePath:(NSString *)path;
 + (nullable NSString *)pasteTextFromPasteboard:(nullable NSPasteboard *)pasteboard;

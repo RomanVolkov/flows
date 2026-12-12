@@ -700,8 +700,90 @@ static int runPasteboardUnitTests(void) {
         [pb releaseGlobally];
     }
 
+    // 8. Display/screen change notifications trigger onDisplayChanged and update layer contentsScale
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        NSWindow *otherWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                         styleMask:NSWindowStyleMaskTitled
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+        TerminalView *view = [[TerminalView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+        view.wantsLayer = YES;
+        __block int displayCalls = 0;
+        view.onDisplayChanged = ^{
+            displayCalls++;
+        };
+        [win.contentView addSubview:view];
+        // Moving into a window should trigger an initial display sync.
+        if (displayCalls < 1) {
+            fprintf(stderr, "FAIL display-move: expected initial onDisplayChanged after addSubview\n");
+            ok = NO;
+        }
+
+        // Stale layer contentsScale must be corrected to match window.backingScaleFactor.
+        double expectedScale = win.backingScaleFactor > 0 ? win.backingScaleFactor : 1.0;
+        double staleScale = expectedScale == 1.0 ? 2.0 : 1.0;
+        view.layer.contentsScale = staleScale;
+
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeScreenNotification object:win];
+        if (displayCalls < 1) {
+            fprintf(stderr, "FAIL display-screen-change: expected onDisplayChanged on NSWindowDidChangeScreenNotification\n");
+            ok = NO;
+        }
+        if (view.layer.contentsScale != expectedScale) {
+            fprintf(stderr, "FAIL display-layer-scale: got %.2f want %.2f\n", view.layer.contentsScale, expectedScale);
+            ok = NO;
+        }
+
+        // Notifications for an unrelated window must be ignored.
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeScreenNotification object:otherWin];
+        if (displayCalls != 0) {
+            fprintf(stderr, "FAIL display-other-window: expected 0 calls, got %d\n", displayCalls);
+            ok = NO;
+        }
+
+        // Monitor detach / resolution change posts NSApplicationDidChangeScreenParametersNotification.
+        view.layer.contentsScale = staleScale;
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+        if (displayCalls < 1 || view.layer.contentsScale != expectedScale) {
+            fprintf(stderr, "FAIL display-screen-params: calls=%d scale=%.2f want=%.2f\n", displayCalls, view.layer.contentsScale, expectedScale);
+            ok = NO;
+        }
+
+        // Backing property change and window resize also trigger display sync.
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeBackingPropertiesNotification object:win];
+        if (displayCalls < 1) {
+            fprintf(stderr, "FAIL display-backing-props: expected onDisplayChanged\n");
+            ok = NO;
+        }
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResizeNotification object:win];
+        if (displayCalls < 1) {
+            fprintf(stderr, "FAIL display-window-resize: expected onDisplayChanged\n");
+            ok = NO;
+        }
+
+        // Removing the view unregisters observers cleanly.
+        [view removeFromSuperview];
+        displayCalls = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeScreenNotification object:win];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+        if (displayCalls != 0) {
+            fprintf(stderr, "FAIL display-unregistered: expected 0 calls after removeFromSuperview, got %d\n", displayCalls);
+            ok = NO;
+        }
+    }
+
     if (ok) {
-        fprintf(stdout, "Verified pasteboard shell-escaping and file URL extraction unit tests\n");
+        fprintf(stdout, "Verified pasteboard shell-escaping, file URL extraction, and display-change unit tests\n");
     }
     return ok ? 0 : 1;
 }
