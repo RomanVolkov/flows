@@ -26,8 +26,9 @@ if command -v plutil >/dev/null 2>&1; then
   plutil -replace CFBundleVersion -string "${VERSION}" "${CONTENTS}/Info.plist"
 fi
 
+GO="${GO:-go}"
 # Build core binaries (CLI in Resources/bin/flows so it never collides with MacOS/Flows on case-insensitive APFS).
-go build -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=${VERSION}" \
+"${GO}" build -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=${VERSION}" \
   -o "${CONTENTS}/Resources/bin/flows" "./cmd/flows"
 make package-daemon
 cp build/bin/flowsd-release "${CONTENTS}/MacOS/flowsd"
@@ -65,7 +66,7 @@ require github.com/romanvolkov/flows/sdk/go v0.0.0
 replace github.com/romanvolkov/flows/sdk/go => ../../spec/v1/sdk/go
 EOF
   if [ "${FLOWS_PREBUILD_PLUGINS:-0}" = "1" ]; then
-    go build -trimpath -o "${CONTENTS}/Resources/plugins/${plugin}/${plugin}-plugin" "./plugins/${plugin}/cmd/plugin"
+    "${GO}" build -trimpath -o "${CONTENTS}/Resources/plugins/${plugin}/${plugin}-plugin" "./plugins/${plugin}/cmd/plugin"
   fi
 done
 

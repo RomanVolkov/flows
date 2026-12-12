@@ -1,6 +1,12 @@
 include build/toolchain.lock
 
+GO_TOOLCHAIN_BIN := $(shell go env GOMODCACHE GOHOSTOS GOHOSTARCH 2>/dev/null | { IFS= read -r mod && IFS= read -r os && IFS= read -r arch && printf '%s/golang.org/toolchain@v0.0.1-go%s.%s-%s/bin' "$$mod" "$(GO_VERSION)" "$$os" "$$arch"; })
+ifneq ($(wildcard $(GO_TOOLCHAIN_BIN)/go),)
+GO ?= $(GO_TOOLCHAIN_BIN)/go
+export PATH := $(GO_TOOLCHAIN_BIN):$(PATH)
+else
 GO ?= go
+endif
 VERSION ?= dev
 BIN := build/bin
 TOOLS := build/tools
