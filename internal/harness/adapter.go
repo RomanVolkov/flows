@@ -58,6 +58,7 @@ type Capabilities struct {
 	SupportedSandboxes    []string `json:"supported_sandboxes,omitempty"`
 	SupportsCallbackEnv   bool     `json:"supports_callback_env"`
 	SupportsNoDaemon      bool     `json:"supports_no_daemon,omitempty"`
+	SupportsConfig        bool     `json:"supports_config,omitempty"`
 }
 
 // Profile holds harness-specific policy settings. Claude permission mode,

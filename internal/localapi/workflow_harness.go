@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -309,7 +310,12 @@ func (m *RunManager) startWorkflowHost(ctx context.Context, attemptID string, ki
 	hostStateDir := filepath.Join(m.home.State, "hosts", id)
 	args, env := launch.Argv[1:], launch.Env
 	if kind == harness.KindAgy {
-		args, env = m.agyUsageLaunch(attemptID, args, env)
+		args, env = m.agyUsageLaunch(attemptID, launch.WorkDir, args, env)
+	}
+	if kind == harness.KindClaude && launch.WorkDir != "" {
+		if err := harness.EnsureClaudeWorkspaceTrusted(launch.WorkDir, m.home.Environment()["HOME"], env); err != nil {
+			log.Printf("flows: trust claude workspace %q: %v", launch.WorkDir, err)
+		}
 	}
 	cfg := host.Config{
 		SessionID: id, Harness: string(kind), AttemptID: attemptID, StateDir: hostStateDir,

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/romanvolkov/flows/internal/harness"
 	"github.com/romanvolkov/flows/internal/paths"
 )
 
@@ -15,33 +16,47 @@ func agyUsageDir(home paths.Home, attempt string) string {
 }
 
 // agyUsageLaunch records the active conversation ID using Antigravity's status
-// line protocol. The override applies only to this launch.
-func (m *RunManager) agyUsageLaunch(attempt string, args, env []string) ([]string, []string) {
-	cli, err := exec.LookPath(workflowCLIPath())
-	if err != nil {
-		return args, env
-	}
-	dir := agyUsageDir(m.home, attempt)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return args, env
-	}
-	command := "'" + strings.ReplaceAll(cli, "'", "'\"'\"'") + "' usage agy-link"
-	status := map[string]any{"type": "command", "command": command, "enabled": true, "stack_with_default": true}
-	// Keep an existing custom status line's output and layout. Only the helper
-	// consumes a copy of stdin, while the original command still gets the JSON.
+// line protocol and pre-trusts workDir for this launch via `--settings` without
+// mutating the user's global settings.json.
+func (m *RunManager) agyUsageLaunch(attempt, workDir string, args, env []string) ([]string, []string) {
 	settingsPath := filepath.Join(m.home.Environment()["HOME"], ".gemini", "antigravity-cli", "settings.json")
-	var settings struct {
-		Status map[string]any `json:"statusLine"`
+	override := map[string]any{}
+	if trusted := harness.AgyTrustedWorkspaces(settingsPath, workDir); len(trusted) > 0 {
+		override["trustedWorkspaces"] = trusted
 	}
-	if raw, err := os.ReadFile(settingsPath); err == nil && json.Unmarshal(raw, &settings) == nil {
-		custom, _ := settings.Status["command"].(string)
-		if custom != "" && settings.Status["enabled"] != false {
-			escaped := "'" + strings.ReplaceAll(custom, "'", "'\"'\"'") + "'"
-			status = settings.Status
-			status["command"] = "data=$(cat); printf '%s' \"$data\" | " + command + "; printf '%s' \"$data\" | /bin/sh -c " + escaped
+
+	usageDir := ""
+	if cli, err := exec.LookPath(workflowCLIPath()); err == nil {
+		dir := agyUsageDir(m.home, attempt)
+		if err := os.MkdirAll(dir, 0700); err == nil {
+			command := "'" + strings.ReplaceAll(cli, "'", "'\"'\"'") + "' usage agy-link"
+			status := map[string]any{"type": "command", "command": command, "enabled": true, "stack_with_default": true}
+			// Keep an existing custom status line's output and layout. Only the helper
+			// consumes a copy of stdin, while the original command still gets the JSON.
+			var settings struct {
+				Status map[string]any `json:"statusLine"`
+			}
+			if raw, err := os.ReadFile(settingsPath); err == nil && json.Unmarshal(raw, &settings) == nil {
+				custom, _ := settings.Status["command"].(string)
+				if custom != "" && settings.Status["enabled"] != false {
+					escaped := "'" + strings.ReplaceAll(custom, "'", "'\"'\"'") + "'"
+					status = settings.Status
+					status["command"] = "data=$(cat); printf '%s' \"$data\" | " + command + "; printf '%s' \"$data\" | /bin/sh -c " + escaped
+				}
+			}
+			override["statusLine"] = status
+			usageDir = dir
 		}
 	}
-	override, _ := json.Marshal(map[string]any{"statusLine": status})
+
+	if len(override) == 0 {
+		return args, env
+	}
+	encoded, _ := json.Marshal(override)
+	args = append([]string{"--settings", string(encoded)}, args...)
+	if usageDir == "" {
+		return args, env
+	}
 	if env == nil {
 		env = os.Environ()
 	}
@@ -51,5 +66,5 @@ func (m *RunManager) agyUsageLaunch(attempt string, args, env []string) ([]strin
 			out = append(out, value)
 		}
 	}
-	return append([]string{"--settings", string(override)}, args...), append(out, "FLOWS_AGY_USAGE_DIR="+dir)
+	return args, append(out, "FLOWS_AGY_USAGE_DIR="+usageDir)
 }

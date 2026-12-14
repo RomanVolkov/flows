@@ -38,6 +38,7 @@ func (codexAdapter) Probe(ctx context.Context, binary string) (Capabilities, err
 		SupportedSandboxes:    append([]string(nil), defaultCodexSandboxes...),
 		SupportsCallbackEnv:   true,
 		SupportsNoDaemon:      strings.Contains(helpOut, "--no-daemon"),
+		SupportsConfig:        strings.Contains(helpOut, "--config"),
 	}, nil
 }
 
@@ -66,6 +67,9 @@ func (a codexAdapter) BuildLaunch(caps Capabilities, spec LaunchSpec) (ResolvedL
 		// Interactive Codex attaches to a shared background app-server-daemon by
 		// default, which does not inherit the host’s node identity or per-attempt callback variables.
 		argv = append(argv, "--no-daemon")
+	}
+	if caps.SupportsConfig && spec.WorkDir != "" {
+		argv = append(argv, CodexTrustConfigArgs(spec.WorkDir)...)
 	}
 	if resume {
 		argv = append(argv, "resume", convID)

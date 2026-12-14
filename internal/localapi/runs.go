@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -367,10 +368,15 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 	}
 	var env []string
 	if intent.Harness == harness.KindAgy {
-		args, env = m.agyUsageLaunch(intent.AttemptID, args, env)
+		args, env = m.agyUsageLaunch(intent.AttemptID, intent.WorkDir, args, env)
 	}
 	if len(env) == 0 {
 		env = os.Environ()
+	}
+	if intent.Harness == harness.KindClaude && intent.WorkDir != "" {
+		if err := harness.EnsureClaudeWorkspaceTrusted(intent.WorkDir, m.home.Environment()["HOME"], env); err != nil {
+			log.Printf("flows: trust claude workspace %q: %v", intent.WorkDir, err)
+		}
 	}
 	env = setEnvironment(env, "FLOWS_NODE_ID", intent.NodeID)
 	env = setEnvironment(env, "FLOWS_RUN_ID", intent.RunID)
