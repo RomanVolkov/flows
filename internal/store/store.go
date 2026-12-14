@@ -35,13 +35,17 @@ func Open(ctx context.Context, file string) (*Store, error) {
 		return nil, fmt.Errorf("database path must be absolute: %q", file)
 	}
 	uri := url.URL{Scheme: "file", Path: file}
-	params := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)"}}
+	params := url.Values{
+		"_pragma": {"busy_timeout(15000)", "foreign_keys(1)", "synchronous(NORMAL)"},
+		"_txlock": {"immediate"},
+	}
 	uri.RawQuery = params.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
 	s := &Store{db: db, changed: make(chan struct{})}
 	if err := s.init(ctx); err != nil {
 		db.Close()

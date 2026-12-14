@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/romanvolkov/flows/internal/schedule"
 )
@@ -13,9 +12,11 @@ func (s *Store) PutSchedule(ctx context.Context, value schedule.Schedule) error 
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO workflow_schedules(id,schedule_json,updated_at) VALUES(?,?,?)
-		ON CONFLICT(id) DO UPDATE SET schedule_json=excluded.schedule_json,updated_at=excluded.updated_at`, value.ID, string(data), time.Now().UnixNano())
-	return err
+	return s.write(ctx, func(tx *writeTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO workflow_schedules(id,schedule_json,updated_at) VALUES(?,?,?)
+			ON CONFLICT(id) DO UPDATE SET schedule_json=excluded.schedule_json,updated_at=excluded.updated_at`, value.ID, string(data), tx.now)
+		return err
+	})
 }
 
 func (s *Store) ListSchedules(ctx context.Context) ([]schedule.Schedule, error) {
@@ -40,6 +41,8 @@ func (s *Store) ListSchedules(ctx context.Context) ([]schedule.Schedule, error) 
 }
 
 func (s *Store) DeleteSchedule(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM workflow_schedules WHERE id=?", id)
-	return err
+	return s.write(ctx, func(tx *writeTx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM workflow_schedules WHERE id=?", id)
+		return err
+	})
 }

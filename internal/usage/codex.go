@@ -248,6 +248,9 @@ func CollectCodexFile(ctx context.Context, st *store.Store, path string, candida
 	if err := sc.Err(); err != nil {
 		return 0, err
 	}
+	if bytesRead == 0 && len(receipts) == 0 {
+		return 0, nil
+	}
 	newOffset := offset + bytesRead
 	if err := commitReceiptsAndOffset(ctx, st, path, newOffset, prevIn, prevCache, prevOut, prevReason, receipts); err != nil {
 		return 0, err

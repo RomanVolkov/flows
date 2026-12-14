@@ -213,6 +213,13 @@ func CollectClaudeFile(ctx context.Context, st *store.Store, path string, candid
 		return 0, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if info.Size() <= offset {
+		return 0, nil
+	}
 	if _, err := f.Seek(offset, 0); err != nil {
 		return 0, err
 	}
@@ -283,6 +290,9 @@ func CollectClaudeFile(ctx context.Context, st *store.Store, path string, candid
 	}
 	if err := sc.Err(); err != nil {
 		return 0, err
+	}
+	if bytesRead == 0 && len(receipts) == 0 {
+		return 0, nil
 	}
 	newOffset := offset + bytesRead
 	if err := commitReceiptsAndOffset(ctx, st, path, newOffset, 0, 0, 0, 0, receipts); err != nil {

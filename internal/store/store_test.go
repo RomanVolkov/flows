@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/romanvolkov/flows/internal/schedule"
 )
 
 func openTest(t *testing.T) *Store {
@@ -213,5 +217,79 @@ func TestCompletionRollsBackStateAndEventAndReplays(t *testing.T) {
 	}
 	if count := scalar[int](t, s.db, "SELECT count(*) FROM events"); count != events+2 {
 		t.Fatalf("completion events = %d, want %d", count, events+2)
+	}
+}
+
+func TestConcurrentWritesSchedulesAndReadsDoNotBusyLock(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+
+	if syncMode := scalar[int](t, s.db, "PRAGMA synchronous"); syncMode != 1 {
+		t.Fatalf("PRAGMA synchronous = %d, want 1 (NORMAL)", syncMode)
+	}
+	if timeout := scalar[int](t, s.db, "PRAGMA busy_timeout"); timeout < 15000 {
+		t.Fatalf("PRAGMA busy_timeout = %d, want >= 15000", timeout)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+
+	// Writer 1: graph mutations inside s.write.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			runID, err := s.CreateRun(ctx, nil)
+			if err != nil {
+				errCh <- fmt.Errorf("CreateRun %d: %w", i, err)
+				return
+			}
+			if _, err := s.AddNode(ctx, NewNode{RunID: runID, Kind: "tool", Name: fmt.Sprintf("n-%d", i)}); err != nil {
+				errCh <- fmt.Errorf("AddNode %d: %w", i, err)
+				return
+			}
+		}
+	}()
+
+	// Writer 2: schedule upserts and deletes (previously bypassed s.writer).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			id := fmt.Sprintf("sched-%d", i%5)
+			if err := s.PutSchedule(ctx, schedule.Schedule{ID: id, WorkflowID: "wf", Enabled: true}); err != nil {
+				errCh <- fmt.Errorf("PutSchedule %d: %w", i, err)
+				return
+			}
+			if i%4 == 0 {
+				if err := s.DeleteSchedule(ctx, id); err != nil {
+					errCh <- fmt.Errorf("DeleteSchedule %d: %w", i, err)
+					return
+				}
+			}
+		}
+	}()
+
+	// Reader: concurrent snapshots + replay.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			snap, err := s.Snapshot(ctx)
+			if err != nil {
+				errCh <- fmt.Errorf("Snapshot %d: %w", i, err)
+				return
+			}
+			if _, err := s.Replay(ctx, snap.Cursor); err != nil {
+				errCh <- fmt.Errorf("Replay %d: %w", i, err)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }

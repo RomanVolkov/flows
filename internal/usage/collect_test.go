@@ -158,3 +158,41 @@ func TestAgyTranscriptAttributionAndDeduplication(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectClaudeFileSkipsWriteWhenUnchanged(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "usage.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	path := filepath.Join(dir, "claude.jsonl")
+	line := `{"sessionId":"s-1","cwd":"/tmp/ws","timestamp":"2026-12-14T10:00:00Z","message":{"id":"m1","model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := usage.CollectClaudeFile(ctx, st, path, nil)
+	if err != nil || n != 1 {
+		t.Fatalf("first CollectClaudeFile = (%d, %v), want (1, nil)", n, err)
+	}
+	var updated1 int64
+	if err := st.DB().QueryRowContext(ctx, "SELECT updated_at FROM usage_offsets WHERE source_path=?", path).Scan(&updated1); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	// Second call on unchanged file must return early without writing to usage_offsets.
+	n2, err := usage.CollectClaudeFile(ctx, st, path, nil)
+	if err != nil || n2 != 0 {
+		t.Fatalf("second CollectClaudeFile = (%d, %v), want (0, nil)", n2, err)
+	}
+	var updated2 int64
+	if err := st.DB().QueryRowContext(ctx, "SELECT updated_at FROM usage_offsets WHERE source_path=?", path).Scan(&updated2); err != nil {
+		t.Fatal(err)
+	}
+	if updated2 != updated1 {
+		t.Fatalf("unchanged Claude transcript rewrote usage_offsets: updated_at %d -> %d", updated1, updated2)
+	}
+}
