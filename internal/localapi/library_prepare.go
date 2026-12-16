@@ -58,6 +58,65 @@ func (w *libraryReconciler) trigger() {
 	}
 }
 
+// syncFromDisk performs a fast disk scan so deleted workflows/tools disappear
+// immediately from /v1/workflows and /v1/library, and newly added or edited
+// packages immediately report status "preparing" while background reconcile runs.
+func (w *libraryReconciler) syncFromDisk() {
+	scan, err := library.Scan(w.home, nil)
+	if err != nil {
+		return
+	}
+	sdkDigest := library.ActionSDKFingerprint(w.home)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if reflect.DeepEqual(w.lastScan, scan) && w.lastSDK == sdkDigest {
+		return
+	}
+
+	diskEntries := make(map[string]library.IndexEntry, len(scan.Entries))
+	for _, e := range scan.Entries {
+		diskEntries[string(e.Kind)+":"+e.ID] = e
+	}
+	existingByKey := make(map[string]library.IndexEntry, len(w.index.Entries))
+	for _, e := range w.index.Entries {
+		existingByKey[string(e.Kind)+":"+e.ID] = e
+	}
+
+	updated := *scan
+	updated.Entries = make([]library.IndexEntry, len(scan.Entries))
+	for i, e := range scan.Entries {
+		key := string(e.Kind) + ":" + e.ID
+		if prev, ok := existingByKey[key]; ok &&
+			prev.Digest == e.Digest && prev.Path == e.Path && prev.Origin == e.Origin &&
+			prev.Status != "" && prev.Status != "preparing" {
+			e.Status = prev.Status
+			e.Diagnostics = prev.Diagnostics
+		} else {
+			e.Status = "preparing"
+		}
+		updated.Entries[i] = e
+	}
+
+	if w.prepared != nil {
+		for id := range w.prepared {
+			if entry, ok := diskEntries[string(library.KindWorkflow)+":"+id]; !ok ||
+				existingByKey[string(library.KindWorkflow)+":"+id].Digest != entry.Digest {
+				delete(w.prepared, id)
+			}
+		}
+	}
+	for id, tool := range w.tools {
+		if entry, ok := diskEntries[string(library.KindTool)+":"+id]; !ok ||
+			tool.entry.Digest != entry.Digest || tool.entry.Path != entry.Path {
+			delete(w.tools, id)
+		}
+	}
+	w.index = updated
+	w.trigger()
+}
+
 func (w *libraryReconciler) snapshot() library.IndexSnapshot {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -81,7 +140,14 @@ func (w *libraryReconciler) run(ctx context.Context) {
 func (w *libraryReconciler) reconcile(ctx context.Context) {
 	scan, err := library.Scan(w.home, nil)
 	sdkDigest := library.ActionSDKFingerprint(w.home)
-	if err != nil || (reflect.DeepEqual(w.lastScan, scan) && w.lastSDK == sdkDigest) || ctx.Err() != nil {
+	w.mu.RLock()
+	unchanged := reflect.DeepEqual(w.lastScan, scan) && w.lastSDK == sdkDigest
+	prevTools := make(map[string]preparedTool, len(w.tools))
+	for k, v := range w.tools {
+		prevTools[k] = v
+	}
+	w.mu.RUnlock()
+	if err != nil || unchanged || ctx.Err() != nil {
 		return
 	}
 	pending := *scan
@@ -106,7 +172,7 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 			workflows[entry.ID] = *entry
 			continue
 		}
-		result, ok := w.tools[entry.ID]
+		result, ok := prevTools[entry.ID]
 		if !ok || result.entry.Digest != entry.Digest || result.entry.Path != entry.Path {
 			result = w.prepareTool(ctx, *entry)
 		}
@@ -146,8 +212,22 @@ func (w *libraryReconciler) reconcile(ctx context.Context) {
 
 	current, err := library.Scan(w.home, nil)
 	if err != nil || !reflect.DeepEqual(scan, current) || sdkDigest != library.ActionSDKFingerprint(w.home) {
+		restored := previous
+		if err == nil && current != nil {
+			present := make(map[string]bool, len(current.Entries))
+			for _, e := range current.Entries {
+				present[string(e.Kind)+":"+e.ID] = true
+			}
+			kept := make([]library.IndexEntry, 0, len(previous.Entries))
+			for _, e := range previous.Entries {
+				if present[string(e.Kind)+":"+e.ID] {
+					kept = append(kept, e)
+				}
+			}
+			restored.Entries = kept
+		}
 		w.mu.Lock()
-		w.index = previous
+		w.index = restored
 		w.mu.Unlock()
 		w.trigger()
 		return

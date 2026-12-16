@@ -322,6 +322,13 @@ func (a *App) followConnection(ctx context.Context, c *client.Client) error {
 	defer coalescer.Close()
 	defer cancelConn()
 
+	// Refresh the daemon's workflow/tool library on app startup and reconnect
+	// so on-disk removals or edits made while Flows was closed are reflected immediately.
+	refreshCtx, cancelRefresh := context.WithTimeout(connCtx, 2*time.Second)
+	var ignored json.RawMessage
+	_ = c.JSON(refreshCtx, http.MethodGet, "/v1/library", "", &ignored)
+	cancelRefresh()
+
 	return c.Follow(connCtx, client.WorkspaceObserver{
 		Reset: func(view store.Workspace, _ []string) {
 			coalescer.FlushNow(func() {

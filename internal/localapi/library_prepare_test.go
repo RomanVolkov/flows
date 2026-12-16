@@ -2,6 +2,7 @@ package localapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -162,5 +163,63 @@ nodes:
 	reconciler.reconcile(t.Context())
 	if got := packageStatus(reconciler, "prompt-test"); got != "ready" {
 		t.Fatalf("workflow with repaired template was listed as %q", got)
+	}
+}
+
+func TestWorkflowsEndpointPrunesRemovedWorkflowImmediately(t *testing.T) {
+	home := libraryTestHome(t)
+	wfA := filepath.Join(home.Workflows(), "alpha")
+	wfB := filepath.Join(home.Workflows(), "beta")
+	writePackageFile(t, wfA, "workflow.yaml", "schema: flows/v1\nid: alpha\nversion: 1.0.0\nnodes:\n  step:\n    uses: core.harness\n")
+	writePackageFile(t, wfB, "workflow.yaml", "schema: flows/v1\nid: beta\nversion: 1.0.0\nnodes:\n  step:\n    uses: core.harness\n")
+
+	reconciler := newLibraryReconciler(home)
+	reconciler.reconcile(t.Context())
+	runner := &workflowRunner{library: reconciler}
+
+	fetchWorkflows := func() (ids []string, preparing bool) {
+		rec := httptest.NewRecorder()
+		runner.serveHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/workflows", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/workflows = %d: %s", rec.Code, rec.Body)
+		}
+		var payload struct {
+			Workflows []workflowSummary `json:"workflows"`
+			Preparing bool              `json:"preparing"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, wf := range payload.Workflows {
+			ids = append(ids, wf.ID)
+		}
+		return ids, payload.Preparing
+	}
+
+	ids, preparing := fetchWorkflows()
+	if preparing || len(ids) != 2 {
+		t.Fatalf("initial workflows = %v (preparing=%v), want 2 ready", ids, preparing)
+	}
+
+	// Remove alpha directly from disk without running background reconcile yet.
+	if err := os.RemoveAll(wfA); err != nil {
+		t.Fatal(err)
+	}
+	ids, _ = fetchWorkflows()
+	if len(ids) != 1 || ids[0] != "beta" {
+		t.Fatalf("after deleting alpha on disk, GET /v1/workflows returned %v, want [beta]", ids)
+	}
+
+	// Adding a new workflow on disk must immediately report preparing=true so the UI polls.
+	wfC := filepath.Join(home.Workflows(), "gamma")
+	writePackageFile(t, wfC, "workflow.yaml", "schema: flows/v1\nid: gamma\nversion: 1.0.0\nnodes:\n  step:\n    uses: core.harness\n")
+	ids, preparing = fetchWorkflows()
+	if !preparing {
+		t.Fatalf("expected preparing=true after adding gamma on disk (ids=%v)", ids)
+	}
+	reconciler.reconcile(t.Context())
+	ids, preparing = fetchWorkflows()
+	if preparing || len(ids) != 2 {
+		t.Fatalf("after reconcile = %v (preparing=%v), want [beta gamma]", ids, preparing)
 	}
 }

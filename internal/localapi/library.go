@@ -24,7 +24,7 @@ func handleLibrary(w http.ResponseWriter, r *http.Request, home paths.Home, work
 		if !method(w, r, http.MethodGet) {
 			return
 		}
-		worker.trigger()
+		worker.syncFromDisk()
 		writeJSON(w, http.StatusOK, worker.snapshot())
 	case "/v1/library/preview-archive":
 		if !method(w, r, http.MethodPost) {

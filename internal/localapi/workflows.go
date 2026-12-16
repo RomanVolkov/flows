@@ -42,7 +42,7 @@ func (r *workflowRunner) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		if !method(w, req, http.MethodGet) {
 			return
 		}
-		r.library.trigger()
+		r.library.syncFromDisk()
 		r.library.mu.RLock()
 		entries := r.library.index.Entries
 		prepared := r.library.prepared
