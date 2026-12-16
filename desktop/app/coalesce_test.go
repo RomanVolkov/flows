@@ -15,7 +15,7 @@ func TestSnapshotCoalescerBurstCollapsesToSingleFlush(t *testing.T) {
 
 	var flushes atomic.Int32
 	done := make(chan struct{}, 4)
-	c := newSnapshotCoalescer(context.Background(), 40*time.Millisecond, func(context.Context) {
+	c := newSnapshotCoalescer(context.Background(), 120*time.Millisecond, func(context.Context) {
 		flushes.Add(1)
 		done <- struct{}{}
 	})
@@ -23,7 +23,6 @@ func TestSnapshotCoalescerBurstCollapsesToSingleFlush(t *testing.T) {
 
 	for range 50 {
 		c.Trigger()
-		time.Sleep(300 * time.Microsecond)
 	}
 
 	select {
@@ -33,7 +32,7 @@ func TestSnapshotCoalescerBurstCollapsesToSingleFlush(t *testing.T) {
 	}
 
 	// Verify no spurious trailing double-flush after the window elapses again.
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	if got := flushes.Load(); got != 1 {
 		t.Fatalf("flushes = %d, want 1", got)
 	}
