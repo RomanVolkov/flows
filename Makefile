@@ -39,14 +39,16 @@ $(FRONTEND)/node_modules/.package-lock.json: $(FRONTEND)/package-lock.json $(FRO
 
 desktop: desktop-fonts libghostty $(FRONTEND)/node_modules/.package-lock.json
 	@npm --prefix $(FRONTEND) run build
-	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_SURFACE_ARCHIVE)" -framework AppKit -framework Carbon -framework CoreText -framework IOSurface -framework Metal -framework QuartzCore -framework UniformTypeIdentifiers -lc++' $(GO) build -tags 'desktop production' -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/Flows-desktop" ./desktop/app
+	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='-L "$(GHOSTTY_DIR)/lib"' $(GO) build -tags 'desktop production' -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION) -extldflags '-Wl,-no_warn_duplicate_libraries'" -o "$(BIN)/Flows-desktop" ./desktop/app
 
 .PHONY: package-daemon package-host
 package-daemon: libghostty
-	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_DIR)/lib/libghostty-vt.a"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flowsd-release" ./cmd/flowsd
+	@mkdir -p "$(BIN)/static-lib" && ln -sf "$(GHOSTTY_DIR)/lib/libghostty-vt.a" "$(BIN)/static-lib/libghostty-vt.a"
+	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='-L "$(abspath $(BIN)/static-lib)"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flowsd-release" ./cmd/flowsd
 
 package-host: libghostty
-	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='"$(GHOSTTY_DIR)/lib/libghostty-vt.a"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flows-host-release" ./cmd/flows-host
+	@mkdir -p "$(BIN)/static-lib" && ln -sf "$(GHOSTTY_DIR)/lib/libghostty-vt.a" "$(BIN)/static-lib/libghostty-vt.a"
+	@CGO_CFLAGS='-I "$(GHOSTTY_DIR)/include"' CGO_LDFLAGS='-L "$(abspath $(BIN)/static-lib)"' $(GO) build -tags ghostty -trimpath -ldflags "-X github.com/romanvolkov/flows/internal/command.Version=$(VERSION)" -o "$(BIN)/flows-host-release" ./cmd/flows-host
 
 package:
 	@VERSION="$(VERSION)" sh build/package-macos.sh
@@ -57,6 +59,7 @@ install:
 	@mkdir -p "$${HOME}/Applications" "$${HOME}/.local/bin"
 	@rm -rf "$${HOME}/Applications/Flows.app"
 	@cp -R build/dist/Flows.app "$${HOME}/Applications/Flows.app"
+	@/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$${HOME}/Applications/Flows.app" >/dev/null 2>&1 || true
 	@ln -sf "$${HOME}/Applications/Flows.app/Contents/Resources/bin/flows" "$${HOME}/.local/bin/flows"
 	@$(MAKE) install-spec
 	@env -u FLOWS_HOME "$${HOME}/.local/bin/flows" install-bundled

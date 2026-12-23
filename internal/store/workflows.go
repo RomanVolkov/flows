@@ -512,14 +512,128 @@ func (s *Store) RejectWorkflowAttemptCompletion(ctx context.Context, attemptID, 
 	return outcome, nil
 }
 
+// StoredWorkflowStep holds a persisted workflow step's static metadata alongside
+// its current node status, active attempt ID, and saved outputs for checkpoint resume.
+type StoredWorkflowStep struct {
+	WorkflowStep
+	ParentNodeID string
+	Status       Status
+	AttemptID    string
+	Outputs      json.RawMessage
+}
+
+func (s *Store) LoadWorkflowSteps(ctx context.Context, runID string) ([]StoredWorkflowStep, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ws.node_id, COALESCE(ws.parent_node_id, ''), ws.step_key, ws.step_id, ws.node_type,
+		       COALESCE(ws.item_json, ''), ws.iteration,
+		       ws.pinned_tool_id, ws.pinned_cache_key, ws.pinned_binary_digest, ws.invocation_id,
+		       COALESCE(ws.outputs_json, ''), n.status, COALESCE(n.active_attempt_id, ''), n.name
+		FROM workflow_steps ws
+		JOIN nodes n ON n.id = ws.node_id
+		WHERE ws.run_id = ?
+		ORDER BY ws.created_at ASC, ws.rowid ASC
+	`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredWorkflowStep
+	for rows.Next() {
+		var st StoredWorkflowStep
+		var item, outputs, status string
+		if err := rows.Scan(
+			&st.NodeID, &st.ParentNodeID, &st.Key, &st.StepID, &st.Kind,
+			&item, &st.Iteration,
+			&st.ToolID, &st.CacheKey, &st.BinaryDigest, &st.InvocationID,
+			&outputs, &status, &st.AttemptID, &st.Label,
+		); err != nil {
+			return nil, err
+		}
+		st.Status = Status(status)
+		if item != "" {
+			st.Item = json.RawMessage(item)
+		}
+		if outputs != "" {
+			st.Outputs = json.RawMessage(outputs)
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ReopenInterruptedWorkflowRun transitions an interrupted workflow run back to
+// running in place while preserving completed steps and prior attempt IDs.
+func (s *Store) ReopenInterruptedWorkflowRun(ctx context.Context, runID string) (WorkflowRun, error) {
+	var run WorkflowRun
+	err := s.write(ctx, func(tx *writeTx) error {
+		var rootID, status string
+		if err := tx.QueryRowContext(ctx, "SELECT root_node_id, status FROM workflow_runs WHERE run_id=?", runID).Scan(&rootID, &status); err != nil {
+			return err
+		}
+		if Status(status) != Interrupted {
+			return fmt.Errorf("%w: reopen workflow run from %s", ErrTransition, status)
+		}
+		root, err := readNode(ctx, tx, rootID)
+		if err != nil {
+			return err
+		}
+		attempt := Attempt{ID: rand.Text(), NodeID: rootID, Status: Running, StartedAt: tx.now}
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO node_attempts(id, node_id, number, status, started_at)
+			VALUES (?, ?, (SELECT COALESCE(MAX(number), 0)+1 FROM node_attempts WHERE node_id=?), ?, ?)
+			RETURNING number
+		`, attempt.ID, rootID, rootID, attempt.Status, attempt.StartedAt).Scan(&attempt.Number); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE nodes SET status=?, active_attempt_id=?, wait_kind=NULL, wait_ref=NULL, wait_until=NULL, updated_at=? WHERE id=?
+		`, Running, attempt.ID, tx.now, rootID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workflow_runs SET status='running', error='', updated_at=? WHERE run_id=?
+		`, tx.now, runID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workflow_steps SET error='', in_flight_unknown=0, updated_at=?
+			WHERE run_id=? AND node_id IN (SELECT id FROM nodes WHERE run_id=? AND status='interrupted')
+		`, tx.now, runID, runID); err != nil {
+			return err
+		}
+		root.Status = Running
+		root.AttemptID = &attempt.ID
+		root.Detail = ""
+		root.UpdatedAt = tx.now
+		if err := tx.event(ctx, runID, &root.ID, &attempt.ID, "attempt_resumed", attempt); err != nil {
+			return err
+		}
+		if err := tx.event(ctx, runID, &root.ID, &attempt.ID, "node_status_changed", root); err != nil {
+			return err
+		}
+		run = WorkflowRun{RunID: runID, NodeID: rootID, Status: Running}
+		return nil
+	})
+	if err != nil {
+		return WorkflowRun{}, err
+	}
+	return run, nil
+}
+
 func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context, liveAttempts ...string) error {
+	_, err := s.MarkUnfinishedRunsInterruptedReporting(ctx, liveAttempts...)
+	return err
+}
+
+func (s *Store) MarkUnfinishedRunsInterruptedReporting(ctx context.Context, liveAttempts ...string) ([]string, error) {
 	live := make(map[string]struct{}, len(liveAttempts))
 	for _, attemptID := range liveAttempts {
 		if attemptID != "" {
 			live[attemptID] = struct{}{}
 		}
 	}
-	return s.write(ctx, func(tx *writeTx) error {
+	var interruptedRunIDs []string
+	err := s.write(ctx, func(tx *writeTx) error {
 		unfinishedRuns, err := collect(ctx, tx.Tx, "SELECT run_id, root_node_id FROM workflow_runs WHERE status IN ('ready','running')", func(row scanner) (struct{ runID, rootID string }, error) {
 			var r struct{ runID, rootID string }
 			err := row.Scan(&r.runID, &r.rootID)
@@ -536,6 +650,7 @@ func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context, liveAttempts 
 		rootByRun := make(map[string]string, len(unfinishedRuns))
 		for _, r := range unfinishedRuns {
 			rootByRun[r.runID] = r.rootID
+			interruptedRunIDs = append(interruptedRunIDs, r.runID)
 		}
 		for _, node := range nodes {
 			if node.AttemptID != nil {
@@ -603,4 +718,5 @@ func (s *Store) MarkUnfinishedRunsInterrupted(ctx context.Context, liveAttempts 
 		}
 		return nil
 	})
+	return interruptedRunIDs, err
 }

@@ -296,7 +296,7 @@ func (r *workflowRunner) execute(ctx context.Context, run store.WorkflowRun, spe
 	inputs, err := workflow.ResolveInputs(snapshot.Compiled.Definition, req.Inputs)
 	var output map[string]any
 	if err == nil {
-		output, err = r.executeGraph(ctx, run, spec, snapshot, spec.Steps, spec.Edges, inputs)
+		output, err = r.executeGraph(ctx, run, spec, snapshot, spec.Steps, spec.Edges, inputs, nil)
 	}
 	status := store.Succeeded
 	if r.ctx.Err() != nil {
@@ -316,13 +316,24 @@ func (r *workflowRunner) execute(ctx context.Context, run store.WorkflowRun, spe
 	_ = r.state.FinishWorkflowNode(saveCtx, run.NodeID, status, output, message)
 }
 
-func (r *workflowRunner) executeWorkflowStep(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun, step store.WorkflowStep, node workflow.NodeSpec, snapshot *workflow.LaunchSnapshot, bind workflow.BindContext, waiting bool) (map[string]any, error) {
-	if waiting {
-		if err := r.state.Transition(ctx, step.NodeID, store.Ready, nil); err != nil {
-			return nil, err
+func (r *workflowRunner) executeWorkflowStep(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun, step store.WorkflowStep, node workflow.NodeSpec, snapshot *workflow.LaunchSnapshot, bind workflow.BindContext, waiting bool, resume *workflowResumeState) (map[string]any, error) {
+	var attempt store.Attempt
+	var prevAttemptID string
+	var err error
+	if resume != nil {
+		if prev, ok := resume.byNodeID[step.NodeID]; ok && prev.Status == store.Interrupted {
+			prevAttemptID = prev.AttemptID
+			attempt, err = r.state.ResumeAttempt(ctx, step.NodeID)
 		}
 	}
-	attempt, err := r.state.StartAttempt(ctx, step.NodeID)
+	if attempt.ID == "" && err == nil {
+		if waiting {
+			if err := r.state.Transition(ctx, step.NodeID, store.Ready, nil); err != nil {
+				return nil, err
+			}
+		}
+		attempt, err = r.state.StartAttempt(ctx, step.NodeID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -335,9 +346,9 @@ func (r *workflowRunner) executeWorkflowStep(ctx context.Context, run store.Work
 	if err == nil {
 		if err = r.state.MarkWorkflowStepInFlight(ctx, step.NodeID); err == nil {
 			if node.ForEach != nil || node.Repeat != nil || node.Workflow != "" {
-				outputs, err = r.expandWorkflowStep(ctx, run, spec, step, node, snapshot, bind)
+				outputs, err = r.expandWorkflowStep(ctx, run, spec, step, node, snapshot, bind, resume)
 			} else {
-				outputs, err = r.invokeWorkflowStep(ctx, run, spec, step, node, attempt, snapshot, with)
+				outputs, err = r.invokeWorkflowStep(ctx, run, spec, step, node, attempt, snapshot, with, prevAttemptID)
 			}
 		}
 	}
@@ -378,7 +389,7 @@ func (r *workflowRunner) executeWorkflowStep(ctx context.Context, run store.Work
 	return outputs, err
 }
 
-func (r *workflowRunner) invokeWorkflowStep(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun, step store.WorkflowStep, node workflow.NodeSpec, attempt store.Attempt, snapshot *workflow.LaunchSnapshot, with map[string]any) (map[string]any, error) {
+func (r *workflowRunner) invokeWorkflowStep(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun, step store.WorkflowStep, node workflow.NodeSpec, attempt store.Attempt, snapshot *workflow.LaunchSnapshot, with map[string]any, prevAttemptID string) (map[string]any, error) {
 	if node.Watch != nil {
 		return r.executeWatch(ctx, run, step, node, attempt, snapshot, with)
 	}
@@ -388,7 +399,7 @@ func (r *workflowRunner) invokeWorkflowStep(ctx context.Context, run store.Workf
 	case "core.notify":
 		return r.executeNotify(ctx, run, step, attempt, with)
 	case "core.harness":
-		return r.executeHarness(ctx, spec, step, attempt, snapshot, with)
+		return r.executeHarness(ctx, spec, step, attempt, snapshot, with, prevAttemptID)
 	}
 	if node.Uses == "core.command" {
 		command, _ := with["command"].(string)

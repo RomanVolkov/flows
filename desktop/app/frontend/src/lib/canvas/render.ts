@@ -38,8 +38,18 @@ export function mark(s: State): Mark {
   }
 }
 
+// nodeMark resolves the visual mark for a node, suppressing the circling
+// animation when an agent node is waiting for user input.
+export function nodeMark(n: Pick<Node, 'state' | 'activity'>): Mark {
+  const m = mark(n.state)
+  if (n.state === 'running' && n.activity === 'waiting') {
+    return { glyph: '', dashed: false, spin: false }
+  }
+  return m
+}
+
 // moving says whether the canvas has to be redrawn over time (a node works).
-export const moving = (g: Graph) => [...g.nodes.values()].some((n) => mark(n.state).spin)
+export const moving = (g: Graph) => [...g.nodes.values()].some((n) => nodeMark(n).spin)
 
 function visibleBounds(v: View, w: number, h: number) {
   const scale = Math.max(v.scale, 0.01)
@@ -59,7 +69,7 @@ export function hasVisibleSpinner(l: Layout, g: Graph, v: View, w: number, h: nu
   for (const b of l.boxes.values()) {
     if (b.x + b.w < left || b.x > right || b.y + b.h < top || b.y > bottom) continue
     const n = g.nodes.get(b.id)
-    if (n && mark(n.state).spin) return true
+    if (n && nodeMark(n).spin) return true
   }
   return false
 }
@@ -136,7 +146,7 @@ export function draw(ctx: CanvasRenderingContext2D, l: Layout, g: Graph, v: View
     if (!n) continue
     const at = anchor(b)
     const p = toScreen(v, at.x, at.y)
-    visible.push({ b, n, x: p.x, y: p.y, col: c.states[n.state] ?? c.dim, m: mark(n.state) })
+    visible.push({ b, n, x: p.x, y: p.y, col: c.states[n.state] ?? c.dim, m: nodeMark(n) })
   }
 
   // Pass 1: node shapes, rings, spinners, and attention dots
@@ -175,7 +185,7 @@ export function draw(ctx: CanvasRenderingContext2D, l: Layout, g: Graph, v: View
     }
     if (attention.has(b.id)) {
       ctx.beginPath()
-      ctx.arc(x + r * 0.72, y - r * 0.72, 5 * v.scale, 0, Math.PI * 2)
+      ctx.arc(x + r * 0.72, y - r * 0.72, 5.5 * v.scale, 0, Math.PI * 2)
       ctx.fillStyle = c.attention
       ctx.fill()
       ctx.strokeStyle = c.bg

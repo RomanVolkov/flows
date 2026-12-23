@@ -8,6 +8,8 @@
 	<string>Flows</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.flows.app</string>
 	<key>CFBundleName</key>

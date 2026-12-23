@@ -899,3 +899,49 @@ test('offers validation diagnostics and opens the repair agent for the selected 
   const payload=await page.evaluate(()=>window.mockDesktop.calls.find(c=>c.action==='repairImport')?.args[0])
   expect(JSON.parse(String(payload))).toMatchObject({path:'/shared/broken tool',diagnostics:expect.arrayContaining(['tool.yaml:7 Invalid operation'])})
 })
+
+test('shows agent status icons in command palette find and clears unread dot after opening and closing chat', async ({ page, launch }) => {
+  const snapshot = structuredClone(running)
+  snapshot.workspace.nodes = [
+    { id: 'node-1', name: 'Review changes', kind: 'session', status: 'running', run_id: 'run-1' },
+    { id: 'node-2', name: 'Fix login', kind: 'session', status: 'running', run_id: 'run-2' },
+  ]
+  snapshot.workspace.attempts = [
+    { id: 'attempt-1', node_id: 'node-1', number: 1, status: 'running', started_at: 1_000_000 },
+    { id: 'attempt-2', node_id: 'node-2', number: 1, status: 'running', started_at: 1_000_001 },
+  ]
+  snapshot.sessions = [
+    { session_id: 'session-1', attempt_id: 'attempt-1', status: 'running', command: 'claude', work_dir: '/repo', activity: 'working', child: { pid: 42 } },
+    { session_id: 'session-2', attempt_id: 'attempt-2', status: 'running', command: 'codex', work_dir: '/repo', activity: 'waiting', waiting_turn: 1, child: { pid: 43 } },
+  ]
+  await launch(snapshot)
+
+  await page.keyboard.press('Meta+k')
+  const palette = page.getByRole('dialog', { name: 'Command palette' })
+  const input = palette.getByRole('combobox')
+  await input.fill('find')
+  await input.press('Enter')
+
+  const workingRow = palette.getByRole('option', { name: /Review changes/ })
+  const unreadRow = palette.getByRole('option', { name: /Fix login/ })
+  await expect(workingRow.locator('.status-icon.working')).toBeVisible()
+  await expect(unreadRow.locator('.status-icon.unread')).toBeVisible()
+
+  await unreadRow.click()
+  await expect(palette).toHaveCount(0)
+  await expect(page.locator('.terminal-pane, [role="dialog"][aria-label*="Fix login"], .sheet')).toBeVisible()
+  await page.keyboard.press('Meta+w')
+
+  await page.keyboard.press('Meta+k')
+  await palette.getByRole('combobox').fill('find')
+  await palette.getByRole('combobox').press('Enter')
+  const readRow = palette.getByRole('option', { name: /Fix login/ })
+  await expect(readRow.locator('.status-icon.waiting')).toBeVisible()
+  await expect(readRow.locator('.status-icon.unread')).toHaveCount(0)
+
+  const nextTurn = structuredClone(snapshot)
+  nextTurn.workspace.cursor = 2
+  nextTurn.sessions[1].waiting_turn = 2
+  await page.evaluate(data => window.mockDesktop.emit('flows:snapshot', data), nextTurn)
+  await expect(readRow.locator('.status-icon.unread')).toBeVisible()
+})

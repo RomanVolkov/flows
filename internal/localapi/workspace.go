@@ -20,7 +20,7 @@ func workspace(w http.ResponseWriter, r *http.Request, state *store.Store) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-func events(w http.ResponseWriter, r *http.Request, state *store.Store) {
+func events(w http.ResponseWriter, r *http.Request, state *store.Store, sessions *SessionManager) {
 	raw := r.URL.Query().Get("after")
 	if raw == "" {
 		raw = r.Header.Get("Last-Event-ID")
@@ -50,6 +50,10 @@ func events(w http.ResponseWriter, r *http.Request, state *store.Store) {
 	started := false
 	for {
 		changes := state.Changes()
+		var activityChanges <-chan struct{}
+		if sessions != nil {
+			activityChanges = sessions.ActivityChanges()
+		}
 		batch, err := state.Replay(r.Context(), cursor)
 		if err != nil {
 			if !started {
@@ -87,6 +91,10 @@ func events(w http.ResponseWriter, r *http.Request, state *store.Store) {
 		case <-r.Context().Done():
 			return
 		case <-changes:
+		case <-activityChanges:
+			if err := write("event: sessions\ndata: {}\n\n"); err != nil {
+				return
+			}
 		case <-heartbeat.C:
 			if err := write(": heartbeat\n\n"); err != nil {
 				return

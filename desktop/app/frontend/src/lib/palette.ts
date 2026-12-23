@@ -1,9 +1,11 @@
 import type { LiveSession, WorkflowSummary, Workspace } from './workspace'
 
+export type HarnessStatus = 'working' | 'waiting' | 'unread'
+
 export type Entry = { title: string; detail: string } & (
   | { kind: 'new' | 'settings' | 'find' | 'analytics' | 'help' }
   | { kind: 'workflow'; id: string; digest: string }
-  | { kind: 'harness'; id: string; attempt: string; agent: string }
+  | { kind: 'harness'; id: string; attempt: string; agent: string; status: HarnessStatus }
 )
 
 export const actions: Entry[] = [
@@ -26,7 +28,7 @@ export function mainEntries(workflows: WorkflowSummary[]): Entry[] {
   }))]
 }
 
-export function liveHarnesses(workspace: Workspace, sessions: LiveSession[]): Entry[] {
+export function liveHarnesses(workspace: Workspace, sessions: LiveSession[], attention: Set<string> = new Set()): Entry[] {
   const hosts = new Map(sessions.filter(s => s.status === 'running').map(s => [s.attempt_id, s]))
   const nodes = new Map((workspace.nodes ?? []).map(n => [n.id, n]))
   const latest = new Map<string, NonNullable<Workspace['attempts']>[number]>()
@@ -45,8 +47,15 @@ export function liveHarnesses(workspace: Workspace, sessions: LiveSession[]): En
       parent = nodes.get(parent.parent_id ?? '')
     }
     const agent = host.command.split('/').pop() || 'Agent'
-    entries.push({kind:'harness', id, attempt:attempt.id, agent, title:node.name || id,
-      detail:[agent, attempt.status.replaceAll('_',' '), parent?.kind === 'workflow' && parent.name].filter(Boolean).join(' · ')})
+    const isWaiting = attempt.status === 'waiting_for_input' || host.activity === 'waiting'
+    const status: HarnessStatus = isWaiting ? (attention.has(id) ? 'unread' : 'waiting') : 'working'
+    const statusLabel = host.activity === 'waiting'
+      ? 'waiting for input'
+      : host.activity === 'working'
+        ? 'working'
+        : attempt.status.replaceAll('_', ' ')
+    entries.push({kind:'harness', id, attempt:attempt.id, agent, status, title:node.name || id,
+      detail:[agent, statusLabel, parent?.kind === 'workflow' && parent.name].filter(Boolean).join(' · ')})
   }
   return entries.sort((a,b) => a.title.localeCompare(b.title) || keyOf(a).localeCompare(keyOf(b)))
 }

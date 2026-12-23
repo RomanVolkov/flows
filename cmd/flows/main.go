@@ -29,6 +29,14 @@ func run() int {
 		recordNamingReply(args[2], args[3:])
 		return 0
 	}
+	if len(args) >= 4 && args[0] == "bridge" && args[1] == "agent-state" {
+		recordAgentState(args[2], args[3])
+		return 0
+	}
+	if len(args) >= 4 && args[0] == "bridge" && args[1] == "codex-notify" {
+		recordCodexNotify(args[2], args[3], args[4:])
+		return 0
+	}
 	if len(args) == 2 && args[0] == "usage" && args[1] == "agy-link" {
 		recordAgyUsageLink()
 		return 0

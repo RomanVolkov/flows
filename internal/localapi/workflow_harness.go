@@ -150,7 +150,7 @@ func checkCallbackReadiness(ctx context.Context, socket, attemptID, token string
 const pendingWorkflowResultDetail = "Awaiting required workflow result submission."
 
 func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkflowRun, step store.WorkflowStep,
-	attempt store.Attempt, snapshot *workflow.LaunchSnapshot, with map[string]any) (map[string]any, error) {
+	attempt store.Attempt, snapshot *workflow.LaunchSnapshot, with map[string]any, prevAttemptID string) (map[string]any, error) {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelStartup()
 
@@ -188,6 +188,7 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	port := snapshot.Compiled.Ports[step.StepID]
 	var scope *harnessResultScope
 	callbackEnv := map[string]string{}
+	var resultCommand string
 	if isShapedHarnessPort(port) {
 		if !caps.SupportsCallbackEnv {
 			return nil, fmt.Errorf("harness %s does not support workflow result callbacks", adapter.Kind())
@@ -207,11 +208,11 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 		callbackEnv["FLOWS_ATTEMPT_ID"] = attempt.ID
 		callbackEnv["FLOWS_ATTEMPT_TOKEN"] = scope.token
 		callbackEnv["FLOWS_WORKFLOW_SOCKET"] = r.library.home.Socket()
-		command := r.cliPath()
-		if command != "flows" {
-			command = "'" + strings.ReplaceAll(command, "'", "'\"'\"'") + "'"
+		resultCommand = r.cliPath()
+		if resultCommand != "flows" {
+			resultCommand = "'" + strings.ReplaceAll(resultCommand, "'", "'\"'\"'") + "'"
 		}
-		prompt += "\n\nSubmit the final result as a JSON object using `" + command + " bridge result <file>` or pipe it to `" + command + " bridge result -`. The result schema is:\n" + string(schema)
+		prompt += "\n\nSubmit the final result as a JSON object using `" + resultCommand + " bridge result <file>` or pipe it to `" + resultCommand + " bridge result -`. The result schema is:\n" + string(schema)
 		r.mu.Lock()
 		if r.results == nil {
 			r.results = make(map[string]*harnessResultScope)
@@ -232,6 +233,14 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 	if dir == "" {
 		dir, _ = with["working_dir"].(string)
 	}
+	var prevMeta workflowHarnessMeta
+	var hasPrevMeta bool
+	if prevAttemptID != "" {
+		prevMeta, hasPrevMeta = r.runs.loadWorkflowHarnessMeta(prevAttemptID)
+		if dir == "" && hasPrevMeta && prevMeta.WorkDir != "" {
+			dir = prevMeta.WorkDir
+		}
+	}
 	if dir == "" {
 		base := filepath.Join(r.library.home.State, "chats")
 		if err := os.MkdirAll(base, 0700); err != nil {
@@ -242,9 +251,30 @@ func (r *workflowRunner) executeHarness(ctx context.Context, spec store.NewWorkf
 			return nil, err
 		}
 	}
-	launch, err := adapter.BuildLaunch(caps, harness.LaunchSpec{Profile: profile, Prompt: prompt, WorkDir: dir, CallbackEnv: callbackEnv})
+	launchSpec := harness.LaunchSpec{Profile: profile, Prompt: prompt, WorkDir: dir, CallbackEnv: callbackEnv}
+	if prevAttemptID != "" && caps.SupportsResume {
+		var startedAt int64
+		_ = r.state.DB().QueryRowContext(startupCtx, "SELECT started_at FROM node_attempts WHERE id=?", prevAttemptID).Scan(&startedAt)
+		prevConvID, ok, _ := r.runs.resolveAttemptConversationID(prevAttemptID, adapter, adapter.Kind(), dir, prevMeta.SessionID, prevMeta.ConversationID, nil, startedAt)
+		if ok {
+			launchSpec.Resume = true
+			launchSpec.ConversationID = prevConvID
+			resumePrompt := "continue"
+			if scope != nil {
+				resumePrompt += "\n\nWhen finished, submit the final result as a JSON object using `" + resultCommand + " bridge result <file>` or pipe it to `" + resultCommand + " bridge result -`."
+			}
+			launchSpec.Prompt = resumePrompt
+		}
+	}
+	if !launchSpec.Resume && adapter.Kind() == harness.KindClaude && caps.SupportsSessionID {
+		launchSpec.ConversationID = newUUIDv4()
+	}
+	launch, err := adapter.BuildLaunch(caps, launchSpec)
 	if err != nil {
 		return nil, err
+	}
+	if launch.ConversationID != "" {
+		r.runs.saveConversationID(attempt.ID, launch.ConversationID)
 	}
 	h, err := r.runs.startWorkflowHost(startupCtx, attempt.ID, adapter.Kind(), launch)
 	if err != nil {
@@ -307,8 +337,15 @@ func (m *RunManager) startWorkflowHost(ctx context.Context, attemptID string, ki
 	}()
 	ctx = startupCtx
 	id := "sess-" + shortHex(8)
+	m.saveWorkflowHarnessMeta(attemptID, workflowHarnessMeta{
+		Harness:        kind,
+		WorkDir:        launch.WorkDir,
+		SessionID:      id,
+		ConversationID: launch.ConversationID,
+	})
 	hostStateDir := filepath.Join(m.home.State, "hosts", id)
 	args, env := launch.Argv[1:], launch.Env
+	args = m.agentLaunchArgs(kind, attemptID, false, args)
 	if kind == harness.KindAgy {
 		args, env = m.agyUsageLaunch(attemptID, launch.WorkDir, args, env)
 	}
@@ -381,6 +418,7 @@ func (m *RunManager) startWorkflowHost(ctx context.Context, attemptID string, ki
 		}
 		return nil, err
 	}
+	m.sessions.InitActivity(attemptID, "working")
 	if err := h.WaitCheckoutReady(ctx); err != nil {
 		h.abortStartup()
 		if h.canReleaseStartupClaim() {

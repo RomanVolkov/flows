@@ -359,6 +359,9 @@ func (h *Host) handleClientFrame(clientID string, frame Frame, reply func(Frame)
 		writeStart := time.Now()
 		_, err := h.pty.Write(frame.Payload)
 		write := time.Since(writeStart)
+		if err == nil && bytes.ContainsAny(frame.Payload, "\r\n") {
+			h.noteInputSubmit()
+		}
 		if wait >= slowTerminalOperation || write >= slowTerminalOperation {
 			log.Printf("terminal input start=%s lock_wait=%s pty_write=%s", start.Format(time.RFC3339Nano), wait, write)
 		}

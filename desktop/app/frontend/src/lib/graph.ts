@@ -11,6 +11,8 @@ export interface Node {
   named?: boolean // a person gave the title
   state: State
   status?: string
+  activity?: 'working' | 'waiting'
+  waitingTurn?: number
   label?: string
   detail?: string
   outputs?: Record<string, unknown>

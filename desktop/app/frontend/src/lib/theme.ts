@@ -64,6 +64,7 @@ export function vars(t: Theme): Record<string, string> {
     '--accent': t.selection_background,
     '--accent-ink': t.selection_foreground,
     '--accent-glow': rgba(t.selection_background, 0.12),
+    '--attention': t.palette[5],
     '--danger': t.palette[1],
     '--mono': monoStack(t),
     '--term-size': `${t.font_size}px`,

@@ -30,6 +30,14 @@ type SessionSummary struct {
 	Child       host.ProcessIdentity `json:"child"`
 	Command     string               `json:"command"`
 	WorkDir     string               `json:"work_dir"`
+	Activity    string               `json:"activity,omitempty"`
+	WaitingTurn uint64               `json:"waiting_turn,omitempty"`
+}
+
+type sessionActivity struct {
+	State       string
+	WaitingTurn uint64
+	SignalAt    int64
 }
 
 // SessionManager tracks adopted hosts, checkout leases, and stop acknowledgements.
@@ -38,10 +46,12 @@ type SessionManager struct {
 	hostsRoot  string
 	outboxRoot string
 
-	mu       sync.Mutex
-	adopted  map[string]host.Record
-	leases   map[string]host.LeaseStatus
-	starting map[string]hostStartup
+	mu              sync.Mutex
+	adopted         map[string]host.Record
+	leases          map[string]host.LeaseStatus
+	starting        map[string]hostStartup
+	activity        map[string]sessionActivity
+	activityChanged chan struct{}
 }
 
 type hostStartup struct {
@@ -52,12 +62,95 @@ type hostStartup struct {
 // NewSessionManager creates a SessionManager rooted at stateDir.
 func NewSessionManager(st *store.Store, stateDir string) *SessionManager {
 	return &SessionManager{
-		store:      st,
-		hostsRoot:  filepath.Join(stateDir, "hosts"),
-		outboxRoot: stateDir,
-		adopted:    make(map[string]host.Record),
-		leases:     make(map[string]host.LeaseStatus),
-		starting:   make(map[string]hostStartup),
+		store:           st,
+		hostsRoot:       filepath.Join(stateDir, "hosts"),
+		outboxRoot:      stateDir,
+		adopted:         make(map[string]host.Record),
+		leases:          make(map[string]host.LeaseStatus),
+		starting:        make(map[string]hostStartup),
+		activity:        make(map[string]sessionActivity),
+		activityChanged: make(chan struct{}),
+	}
+}
+
+// ActivityChanges returns a channel that closes whenever any live session's
+// working/waiting activity changes.
+func (m *SessionManager) ActivityChanges() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activityChanged == nil {
+		m.activityChanged = make(chan struct{})
+	}
+	return m.activityChanged
+}
+
+func (m *SessionManager) notifyActivityLocked() {
+	if m.activityChanged != nil {
+		close(m.activityChanged)
+	}
+	m.activityChanged = make(chan struct{})
+}
+
+// InitActivity seeds a newly started session's activity state without
+// incrementing its unread waiting turn.
+func (m *SessionManager) InitActivity(attemptID, state string) {
+	if attemptID == "" || (state != "working" && state != "waiting") {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activity == nil {
+		m.activity = make(map[string]sessionActivity)
+	}
+	if _, exists := m.activity[attemptID]; exists {
+		return
+	}
+	m.activity[attemptID] = sessionActivity{State: state}
+	m.notifyActivityLocked()
+}
+
+// UpdateActivity updates a live session's working/waiting state from a hook,
+// transcript, or PTY input signal. Transitioning into "waiting" (or receiving
+// a newer waiting signal) increments WaitingTurn so the UI can show an unread dot.
+func (m *SessionManager) UpdateActivity(attemptID, state string, signalAt int64) {
+	if attemptID == "" || (state != "working" && state != "waiting") {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activity == nil {
+		m.activity = make(map[string]sessionActivity)
+	}
+	prev, exists := m.activity[attemptID]
+	if exists && signalAt > 0 && signalAt < prev.SignalAt {
+		return
+	}
+	if exists && prev.State == state && (signalAt == 0 || signalAt == prev.SignalAt) {
+		return
+	}
+	next := prev
+	next.State = state
+	if signalAt > 0 {
+		next.SignalAt = signalAt
+	}
+	if state == "waiting" {
+		if !exists || prev.State != "waiting" || (signalAt > prev.SignalAt && prev.SignalAt > 0) {
+			next.WaitingTurn = prev.WaitingTurn + 1
+		}
+	}
+	m.activity[attemptID] = next
+	if !exists || prev.State != next.State || prev.WaitingTurn != next.WaitingTurn {
+		m.notifyActivityLocked()
+	}
+}
+
+// ClearActivity removes live activity tracking for an exited attempt.
+func (m *SessionManager) ClearActivity(attemptID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.activity[attemptID]; ok {
+		delete(m.activity, attemptID)
+		m.notifyActivityLocked()
 	}
 }
 
@@ -114,6 +207,10 @@ func (m *SessionManager) Reconcile(ctx context.Context) (host.ReconcileReport, e
 		rec.Status = "lost"
 		m.adopted[rec.SessionID] = rec
 		m.leases[rec.AttemptID] = host.LeaseReleased
+	if _, ok := m.activity[rec.AttemptID]; ok {
+		delete(m.activity, rec.AttemptID)
+		m.notifyActivityLocked()
+	}
 	}
 	for _, attemptID := range report.Unresolved {
 		m.leases[attemptID] = host.LeaseUnresolved
@@ -294,6 +391,7 @@ func (m *SessionManager) List() []SessionSummary {
 		if lease == "" {
 			lease = host.LeaseHeld
 		}
+		act := m.activity[rec.AttemptID]
 		out = append(out, SessionSummary{
 			SessionID:   rec.SessionID,
 			AttemptID:   rec.AttemptID,
@@ -306,6 +404,8 @@ func (m *SessionManager) List() []SessionSummary {
 			Child:       rec.Child,
 			Command:     rec.Command,
 			WorkDir:     rec.WorkDir,
+			Activity:    act.State,
+			WaitingTurn: act.WaitingTurn,
 		})
 	}
 	return out
@@ -318,6 +418,10 @@ func (m *SessionManager) RecordExit(rec host.Record) {
 		m.adopted[rec.SessionID] = rec
 	}
 	m.leases[rec.AttemptID] = host.LeaseReleased
+	if _, ok := m.activity[rec.AttemptID]; ok {
+		delete(m.activity, rec.AttemptID)
+		m.notifyActivityLocked()
+	}
 	m.mu.Unlock()
 }
 

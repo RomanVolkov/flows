@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromSnapshot, type Edge, type Graph, type Node, type State } from '../graph'
 import { layout, type Box, type Layout, type Line } from './layout'
-import { draw, fitted, hasVisibleSpinner, mark, MAX_TEXT_CACHE, moving, type Colors } from './render'
+import { draw, fitted, hasVisibleSpinner, mark, MAX_TEXT_CACHE, moving, nodeMark, type Colors } from './render'
 import type { View } from './view'
 
 const states: State[] = ['pending', 'starting', 'running', 'watching', 'blocked', 'done', 'failed', 'stopped']
@@ -185,6 +185,23 @@ describe('viewport culling, LOD, and batching', () => {
     expect(hasVisibleSpinner(l, g, { x: 1800, y: 1800, scale: 1 }, 800, 600)).toBe(true)
     expect(hasVisibleSpinner(l, g, { x: 1800, y: 1800, scale: 1 }, 0, 600)).toBe(false)
     expect(hasVisibleSpinner(l, g, { x: 1800, y: 1800, scale: 0 }, 800, 600)).toBe(false)
+  })
+
+  it('stops spinner animation when an agent node is waiting for input', () => {
+    const waitingNode = makeNode('w', 'running', { activity: 'waiting', waitingTurn: 1 })
+    const workingNode = makeNode('r', 'running', { activity: 'working' })
+    expect(nodeMark(waitingNode)).toEqual({ glyph: '', dashed: false, spin: false })
+    expect(nodeMark(workingNode).spin).toBe(true)
+
+    const gWait = fromSnapshot({ seq: 1, nodes: [waitingNode], edges: [], sessions: [] })
+    const lWait = customLayout([{ id: 'w', x: 50, y: 50, w: 150, h: 92 }])
+    expect(moving(gWait)).toBe(false)
+    expect(hasVisibleSpinner(lWait, gWait, { x: 0, y: 0, scale: 1 }, 800, 600)).toBe(false)
+
+    const gWork = fromSnapshot({ seq: 1, nodes: [workingNode], edges: [], sessions: [] })
+    const lWork = customLayout([{ id: 'r', x: 50, y: 50, w: 150, h: 92 }])
+    expect(moving(gWork)).toBe(true)
+    expect(hasVisibleSpinner(lWork, gWork, { x: 0, y: 0, scale: 1 }, 800, 600)).toBe(true)
   })
 
   it('draws only the visible subset of a 1,100-node graph when zoomed in', () => {

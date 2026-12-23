@@ -49,8 +49,10 @@ type CreateRunResponse struct {
 // LaunchIntent is persisted atomically with root/attempt creation so retries
 // and daemon restarts converge on one root, one attempt, and one host.
 type LaunchIntent struct {
-	ManualHarness bool            `json:"manual_harness,omitempty"`
-	RequestID     string          `json:"request_id"`
+	ManualHarness    bool            `json:"manual_harness,omitempty"`
+	HasInitialPrompt bool            `json:"has_initial_prompt,omitempty"`
+	ConversationID   string          `json:"conversation_id,omitempty"`
+	RequestID        string          `json:"request_id"`
 	RunID         string          `json:"run_id"`
 	NodeID        string          `json:"node_id"`
 	AttemptID     string          `json:"attempt_id"`
@@ -145,6 +147,8 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 			_ = os.RemoveAll(cloneDir)
 		}
 	}()
+	hasInitialPrompt := strings.TrimSpace(req.Prompt) != ""
+	var launchConvID string
 	if cmd == "" {
 		settings, err := config.LoadSettings(m.home.Settings())
 		if err != nil {
@@ -194,7 +198,11 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 				}
 			}
 		}
-		resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{HostSetsNodeEnv: true, Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt})
+		spec := harness.LaunchSpec{HostSetsNodeEnv: true, Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt}
+		if req.Harness == harness.KindClaude && caps.SupportsSessionID {
+			spec.ConversationID = newUUIDv4()
+		}
+		resolved, err := adapter.BuildLaunch(caps, spec)
 		if err != nil {
 			return LaunchIntent{}, err
 		}
@@ -202,6 +210,7 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 		req.Args = append(resolved.Argv[1:], req.Args...)
 		req.Prompt = resolved.PTYPrompt
 		req.Profile = profile
+		launchConvID = resolved.ConversationID
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -229,8 +238,10 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 	sock := filepath.Join(m.home.Runtime, "h-"+sessID+".sock")
 
 	intent := LaunchIntent{
-		ManualHarness: req.Command == "",
-		RequestID:     req.RequestID,
+		ManualHarness:    req.Command == "",
+		HasInitialPrompt: hasInitialPrompt,
+		ConversationID:   launchConvID,
+		RequestID:        req.RequestID,
 		RunID:         runID,
 		NodeID:        node.ID,
 		AttemptID:     att.ID,
@@ -246,6 +257,9 @@ func (m *RunManager) CommitIntent(ctx context.Context, req CreateRunRequest) (La
 	}
 	if err := m.saveIntent(intent); err != nil {
 		return LaunchIntent{}, err
+	}
+	if intent.ConversationID != "" {
+		m.saveConversationID(intent.AttemptID, intent.ConversationID)
 	}
 	keepClone = true
 	return intent, nil
@@ -364,7 +378,7 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 
 	args := intent.Args
 	if intent.ManualHarness {
-		args = m.namingLaunch(intent, args)
+		args = m.agentLaunchArgs(intent.Harness, intent.AttemptID, true, args)
 	}
 	var env []string
 	if intent.Harness == harness.KindAgy {
@@ -411,6 +425,13 @@ func (m *RunManager) EnsureHostStarted(ctx context.Context, intent LaunchIntent)
 			removeHostStartupClaim(hostStateDir)
 		}
 		return CreateRunResponse{}, err
+	}
+	if intent.Harness != "" {
+		initialActivity := "waiting"
+		if intent.HasInitialPrompt || strings.TrimSpace(intent.Prompt) != "" {
+			initialActivity = "working"
+		}
+		m.sessions.InitActivity(intent.AttemptID, initialActivity)
 	}
 	if err := h.WaitCheckoutReady(ctx); err != nil {
 		h.abortStartup()
@@ -519,8 +540,20 @@ func (m *RunManager) LaunchSession(ctx context.Context, req CreateRunRequest) (C
 }
 
 // ResumeSession creates a new attempt on the existing node and resumes the
-// harness conversation captured in the preceding attempt's terminal screen.
+// harness conversation captured in the preceding attempt.
 func (m *RunManager) ResumeSession(ctx context.Context, nodeID string) (CreateRunResponse, error) {
+	return m.resumeSession(ctx, nodeID, "", false)
+}
+
+// AutoResumeSession restores an interrupted standalone session on daemon
+// startup. If a conversation ID was captured, it resumes that exact
+// conversation; if the session had no initial prompt and died before a
+// conversation ID existed, it reopens a clean blank session on the same node.
+func (m *RunManager) AutoResumeSession(ctx context.Context, nodeID string) (CreateRunResponse, error) {
+	return m.resumeSession(ctx, nodeID, "", true)
+}
+
+func (m *RunManager) resumeSession(ctx context.Context, nodeID, prompt string, allowFreshBlank bool) (CreateRunResponse, error) {
 	node, err := m.store.Node(ctx, nodeID)
 	if err != nil {
 		return CreateRunResponse{}, err
@@ -550,16 +583,24 @@ func (m *RunManager) ResumeSession(ctx context.Context, nodeID string) (CreateRu
 	var startedAt int64
 	_ = m.store.DB().QueryRowContext(ctx, "SELECT started_at FROM node_attempts WHERE id=?", *node.AttemptID).Scan(&startedAt)
 
-	conversationID, ok, err := m.resolveResumeConversationID(adapter, previous, active, startedAt)
+	conversationID, ok, err := m.resolveAttemptConversationID(*node.AttemptID, adapter, previous.Harness, previous.WorkDir, previous.SessionID, previous.ConversationID, active, startedAt)
 	if err != nil {
 		return CreateRunResponse{}, err
 	}
-	if !ok {
-		return CreateRunResponse{}, fmt.Errorf("could not find a %s conversation ID in the previous session screen", previous.Harness)
+	launchSpec := harness.LaunchSpec{
+		HostSetsNodeEnv: true, Profile: previous.Profile, WorkDir: previous.WorkDir, Prompt: prompt,
 	}
-	resolved, err := adapter.BuildLaunch(caps, harness.LaunchSpec{
-		HostSetsNodeEnv: true, Profile: previous.Profile, WorkDir: previous.WorkDir, ConversationID: conversationID, Resume: true,
-	})
+	if ok {
+		launchSpec.ConversationID = conversationID
+		launchSpec.Resume = true
+	} else if allowFreshBlank && !previous.HasInitialPrompt {
+		if previous.Harness == harness.KindClaude && caps.SupportsSessionID {
+			launchSpec.ConversationID = newUUIDv4()
+		}
+	} else {
+		return CreateRunResponse{}, fmt.Errorf("could not find a %s conversation ID for the previous session", previous.Harness)
+	}
+	resolved, err := adapter.BuildLaunch(caps, launchSpec)
 	if err != nil {
 		return CreateRunResponse{}, err
 	}
@@ -569,15 +610,20 @@ func (m *RunManager) ResumeSession(ctx context.Context, nodeID string) (CreateRu
 	}
 	sessionID := "sess-" + shortHex(8)
 	intent := LaunchIntent{
-		ManualHarness: previous.ManualHarness,
-		RequestID:     "resume-" + attempt.ID, RunID: node.RunID, NodeID: node.ID,
+		ManualHarness:    previous.ManualHarness,
+		HasInitialPrompt: strings.TrimSpace(prompt) != "",
+		ConversationID:   resolved.ConversationID,
+		RequestID:        "resume-" + attempt.ID, RunID: node.RunID, NodeID: node.ID,
 		AttemptID: attempt.ID, SessionID: sessionID, Harness: previous.Harness,
-		WorkDir: previous.WorkDir, Profile: previous.Profile, Command: resolved.Argv[0],
+		Prompt: resolved.PTYPrompt, WorkDir: previous.WorkDir, Profile: previous.Profile, Command: resolved.Argv[0],
 		Args: append([]string(nil), resolved.Argv[1:]...), SocketPath: filepath.Join(m.home.Runtime, "h-"+sessionID+".sock"), State: "committed",
 	}
 	if err := m.saveIntent(intent); err != nil {
 		_ = m.store.Transition(ctx, nodeID, store.Interrupted, nil)
 		return CreateRunResponse{}, fmt.Errorf("save resumed launch: %w", err)
+	}
+	if intent.ConversationID != "" {
+		m.saveConversationID(intent.AttemptID, intent.ConversationID)
 	}
 	response, err := m.EnsureHostStarted(ctx, intent)
 	if err != nil {
@@ -613,30 +659,41 @@ func (m *RunManager) ReconcileIntents(ctx context.Context) error {
 	return nil
 }
 
-func (m *RunManager) resolveResumeConversationID(adapter harness.Adapter, previous LaunchIntent, active sessionHost, startedAt int64) (string, bool, error) {
+func (m *RunManager) resolveAttemptConversationID(attemptID string, adapter harness.Adapter, kind harness.Kind, workDir, sessionID, recordedID string, active sessionHost, startedAt int64) (string, bool, error) {
+	if id := strings.TrimSpace(recordedID); id != "" {
+		return id, true, nil
+	}
+	if id := m.loadConversationID(attemptID); id != "" {
+		return id, true, nil
+	}
+	if kind == harness.KindAgy {
+		if id := m.agyConversationID(attemptID); id != "" {
+			return id, true, nil
+		}
+	}
 	if active != nil {
 		if id, _, ok := adapter.ParseConversationRef(active.Preview()); ok {
 			return id, true, nil
 		}
-		return "", false, nil
 	}
-	snapPath := filepath.Join(m.home.State, "hosts", previous.SessionID, "snapshot.bin")
-	if screen, err := os.ReadFile(snapPath); err == nil {
-		if id, _, ok := adapter.ParseConversationRef(screen); ok {
-			return id, true, nil
+	if sessionID != "" {
+		snapPath := filepath.Join(m.home.State, "hosts", sessionID, "snapshot.bin")
+		if screen, err := os.ReadFile(snapPath); err == nil {
+			if id, _, ok := adapter.ParseConversationRef(screen); ok {
+				return id, true, nil
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", false, fmt.Errorf("read previous session screen: %w", err)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", false, fmt.Errorf("read previous session screen: %w", err)
-	}
 
-	screenPath := filepath.Join(m.home.State, "hosts", previous.SessionID, "screen.json")
-	if rawFrame, err := os.ReadFile(screenPath); err == nil {
-		if id, _, ok := adapter.ParseConversationRef(extractScreenJSONText(rawFrame)); ok {
-			return id, true, nil
+		screenPath := filepath.Join(m.home.State, "hosts", sessionID, "screen.json")
+		if rawFrame, err := os.ReadFile(screenPath); err == nil {
+			if id, _, ok := adapter.ParseConversationRef(extractScreenJSONText(rawFrame)); ok {
+				return id, true, nil
+			}
 		}
 	}
-
-	if id, ok := usage.FindConversationID(m.home.Environment()["HOME"], string(previous.Harness), previous.WorkDir, startedAt); ok {
+	if id, ok := usage.FindConversationID(m.home.Environment()["HOME"], string(kind), workDir, startedAt); ok {
 		return id, true, nil
 	}
 	return "", false, nil

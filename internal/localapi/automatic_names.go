@@ -8,7 +8,6 @@ import (
 	"errors"
 	"github.com/romanvolkov/flows/internal/store"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,35 +18,6 @@ import (
 )
 
 func (m *RunManager) namingDir() string { return filepath.Join(m.home.State, "pending-names") }
-
-func (m *RunManager) namingLaunch(intent LaunchIntent, args []string) []string {
-	settings, err := config.LoadSettings(m.home.Settings())
-	if err != nil || !settings.AutoRename {
-		return args
-	}
-	dir := filepath.Join(m.namingDir(), intent.AttemptID)
-	cli, err := exec.LookPath(workflowCLIPath())
-	if err != nil {
-		return args
-	}
-	if os.MkdirAll(dir, 0700) != nil {
-		return args
-	}
-	callback := []string{cli, "bridge", "naming-reply", dir}
-	switch intent.Harness {
-	case harness.KindCodex:
-		raw, _ := json.Marshal(callback)
-		return append([]string{"-c", "notify=" + string(raw)}, args...)
-	case harness.KindClaude:
-		for i, s := range callback {
-			callback[i] = "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-		}
-		hook := map[string]string{"type": "command", "command": strings.Join(callback, " ")}
-		raw, _ := json.Marshal(map[string]any{"hooks": map[string]any{"Stop": []any{map[string]any{"hooks": []any{hook}}}}})
-		return append([]string{"--settings", string(raw)}, args...)
-	}
-	return args
-}
 
 type namingReply struct {
 	at   time.Time

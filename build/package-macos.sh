@@ -18,7 +18,55 @@ mkdir -p "${CONTENTS}/MacOS" \
   "${CONTENTS}/Resources/licenses"
 
 cp build/macos/Info.plist "${CONTENTS}/Info.plist"
-if [ -f build/macos/AppIcon.icns ]; then
+if [ -f build/macos/AppIcon.png ] && xcrun --find actool >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
+  ICON_WORK="$(mktemp -d "${TMPDIR:-/tmp}/flows-icon.XXXXXX")"
+  APPICONSET="${ICON_WORK}/Assets.xcassets/AppIcon.appiconset"
+  mkdir -p "${APPICONSET}"
+  for spec in \
+    "16:icon_16x16.png" \
+    "32:icon_16x16@2x.png" \
+    "32:icon_32x32.png" \
+    "64:icon_32x32@2x.png" \
+    "128:icon_128x128.png" \
+    "256:icon_128x128@2x.png" \
+    "256:icon_256x256.png" \
+    "512:icon_256x256@2x.png" \
+    "512:icon_512x512.png" \
+    "1024:icon_512x512@2x.png"; do
+    px="${spec%%:*}"
+    name="${spec#*:}"
+    sips -z "${px}" "${px}" build/macos/AppIcon.png --out "${APPICONSET}/${name}" >/dev/null
+  done
+  cat > "${ICON_WORK}/Assets.xcassets/Contents.json" <<'EOF'
+{"info":{"author":"xcode","version":1}}
+EOF
+  cat > "${APPICONSET}/Contents.json" <<'EOF'
+{
+  "images": [
+    {"filename":"icon_16x16.png","idiom":"mac","scale":"1x","size":"16x16"},
+    {"filename":"icon_16x16@2x.png","idiom":"mac","scale":"2x","size":"16x16"},
+    {"filename":"icon_32x32.png","idiom":"mac","scale":"1x","size":"32x32"},
+    {"filename":"icon_32x32@2x.png","idiom":"mac","scale":"2x","size":"32x32"},
+    {"filename":"icon_128x128.png","idiom":"mac","scale":"1x","size":"128x128"},
+    {"filename":"icon_128x128@2x.png","idiom":"mac","scale":"2x","size":"128x128"},
+    {"filename":"icon_256x256.png","idiom":"mac","scale":"1x","size":"256x256"},
+    {"filename":"icon_256x256@2x.png","idiom":"mac","scale":"2x","size":"256x256"},
+    {"filename":"icon_512x512.png","idiom":"mac","scale":"1x","size":"512x512"},
+    {"filename":"icon_512x512@2x.png","idiom":"mac","scale":"2x","size":"512x512"}
+  ],
+  "info": {"author":"xcode","version":1}
+}
+EOF
+  xcrun actool \
+    --compile "${CONTENTS}/Resources" \
+    --platform macosx \
+    --minimum-deployment-target "${MACOS_DEPLOYMENT_TARGET:-14.0}" \
+    --app-icon AppIcon \
+    --output-partial-info-plist "${ICON_WORK}/partial.plist" \
+    "${ICON_WORK}/Assets.xcassets" >/dev/null
+  rm -rf "${ICON_WORK}"
+fi
+if [ ! -f "${CONTENTS}/Resources/AppIcon.icns" ] && [ -f build/macos/AppIcon.icns ]; then
   cp build/macos/AppIcon.icns "${CONTENTS}/Resources/AppIcon.icns"
 fi
 if command -v plutil >/dev/null 2>&1; then

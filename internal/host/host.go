@@ -158,6 +158,7 @@ type Host struct {
 	screenPath    string
 	screenWake    chan struct{}
 	screenWriter  *screenWriter
+	inputWake     chan struct{}
 	exitPath      string
 	pty           *os.File
 	cmd           *exec.Cmd
@@ -282,6 +283,7 @@ func Start(ctx context.Context, cfg Config) (*Host, error) {
 		snapshotPath:  filepath.Join(cfg.StateDir, "snapshot.bin"),
 		screenPath:    filepath.Join(cfg.StateDir, "screen.json"),
 		exitPath:      filepath.Join(cfg.StateDir, "exit.json"),
+		inputWake:     make(chan struct{}, 1),
 		pty:           master,
 		cmd:           cmd,
 		listener:      listener,
@@ -334,6 +336,7 @@ func Start(ctx context.Context, cfg Config) (*Host, error) {
 	go func() {
 		_ = h.server.Serve(listener)
 	}()
+	go h.pumpInputActivity()
 
 	cleanup := release
 	release = nil
@@ -352,6 +355,40 @@ func Start(ctx context.Context, cfg Config) (*Host, error) {
 	}
 
 	return h, nil
+}
+
+func (h *Host) noteInputSubmit() {
+	if h.inputWake == nil {
+		return
+	}
+	select {
+	case h.inputWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Host) pumpInputActivity() {
+	path := filepath.Join(h.stateDir, "last-input.json")
+	var last time.Time
+	for {
+		select {
+		case <-h.done:
+			return
+		case <-h.inputWake:
+			now := time.Now()
+			if now.Sub(last) < 200*time.Millisecond {
+				continue
+			}
+			last = now
+			payload, err := json.Marshal(struct {
+				At int64 `json:"at"`
+			}{At: now.UnixNano()})
+			if err != nil {
+				continue
+			}
+			_ = writeFileAtomic(path, payload, 0600)
+		}
+	}
 }
 
 func setEnv(env []string, key, value string) []string {

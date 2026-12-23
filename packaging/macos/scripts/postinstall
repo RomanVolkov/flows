@@ -15,6 +15,7 @@ fi
 if xattr -p com.apple.quarantine "$app" >/dev/null 2>&1; then
     xattr -dr com.apple.quarantine "$app"
 fi
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
 config="${XDG_CONFIG_HOME:-$HOME/.config}/flows"
 install -d -m 700 "$config" "$config/spec"
 mkdir -p "$config/spec/v1"

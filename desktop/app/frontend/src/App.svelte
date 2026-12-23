@@ -20,7 +20,7 @@
  let sessions=$state<LiveSession[]>([])
  let graph=$derived(graphOf(snapshot,sessions)), selection=$state<string[]>([])
  let selected=$derived(selection.length===1?selection[0]:undefined)
- let term=$state<{id:string;title:string;agent:string;history?:boolean}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
+ let term=$state<{id:string;nodeId?:string;title:string;agent:string;history?:boolean}>(),creating=$state(false),settingsOpen=$state(false),shortcutsOpen=$state(false),error=$state('')
  const welcomeSeenKey = 'flows.welcome.seen'
  let welcomeOpen = $state(false)
  onMount(() => {
@@ -35,7 +35,8 @@
  let analyticsOpen=$state(false)
  let paletteOpen=$state(false)
  let initialWorkflow=$state<WorkflowChoice>()
- let harnesses=$derived(paletteOpen ? liveHarnesses(snapshot,sessions) : [])
+ let attention = $state(new Set<string>())
+ let harnesses=$derived(paletteOpen ? liveHarnesses(snapshot,sessions,attention) : [])
  let returnFocus:HTMLElement|null=null
  function dismissPalette(){
    paletteOpen=false
@@ -46,8 +47,9 @@
      const current=harnesses.find(row=>row.kind==='harness' && row.id===entry.id && row.attempt===entry.attempt)
      if(!current)return
      selection=[entry.id]
+     markChatSeen(entry.id)
      void tick().then(()=>canvasView.centerNode(entry.id))
-     term={id:entry.attempt,title:entry.title,agent:entry.agent}
+     term={id:entry.attempt,nodeId:entry.id,title:entry.title,agent:entry.agent}
    }else if(entry.kind==='settings') settingsOpen=true
    else if(entry.kind==='analytics') analyticsOpen=true
    else if(entry.kind==='help') shortcutsOpen=true
@@ -58,14 +60,55 @@
    paletteOpen=false
  }
  function closeLauncher(){creating=false;initialWorkflow=undefined}
- let attention = $state(new Set<string>())
+ const seenTurns = new Map<string, number>()
+ function markChatSeen(nodeId?: string) {
+   if (!nodeId) return
+   const turn = graph.nodes.get(nodeId)?.waitingTurn ?? 0
+   if (turn > (seenTurns.get(nodeId) ?? 0)) seenTurns.set(nodeId, turn)
+   if (attention.has(nodeId)) {
+     const next = new Set(attention)
+     next.delete(nodeId)
+     attention = next
+   }
+ }
  function receive(state: {workspace:Workspace;sessions:LiveSession[]}) {
    const previous = new Map((snapshot.nodes ?? []).map(n => [n.id,n.status]))
    const nodes = state.workspace.nodes ?? []
    const present = new Set(nodes.map(n => n.id))
+   for (const id of [...seenTurns.keys()]) {
+     if (!present.has(id)) seenTurns.delete(id)
+   }
+   const attempts = state.workspace.attempts ?? []
+   const latestAttempt = new Map<string, typeof attempts[number]>()
+   for (const a of attempts) {
+     if (a.number > (latestAttempt.get(a.node_id)?.number ?? -1)) latestAttempt.set(a.node_id, a)
+   }
+   const liveByAttempt = new Map((state.sessions ?? []).filter(s => s.status === 'running').map(s => [s.attempt_id, s]))
    const next = new Set([...attention].filter(id => present.has(id)))
    for (const node of nodes) {
-     if (snapshot.cursor >= 0 && node.id !== selected && node.status === 'waiting_for_input' && previous.get(node.id) !== node.status) next.add(node.id)
+     if (node.status === 'waiting_for_input') {
+       if (snapshot.cursor >= 0 && node.id !== selected && previous.get(node.id) !== node.status) next.add(node.id)
+       continue
+     }
+     if (node.status === 'running') {
+       const attemptID = node.attempt_id || latestAttempt.get(node.id)?.id
+       const ls = attemptID ? liveByAttempt.get(attemptID) : undefined
+       if (ls?.activity === 'waiting') {
+         const turn = ls.waiting_turn ?? 0
+         if (term?.nodeId === node.id) {
+           if (turn > (seenTurns.get(node.id) ?? 0)) seenTurns.set(node.id, turn)
+           next.delete(node.id)
+         } else if (turn > (seenTurns.get(node.id) ?? 0)) {
+           next.add(node.id)
+         } else {
+           next.delete(node.id)
+         }
+       } else if (ls?.activity === 'working') {
+         next.delete(node.id)
+       }
+       continue
+     }
+     next.delete(node.id)
    }
    attention = next
    if (selection.some(id => !present.has(id))) selection = selection.filter(id => present.has(id))
@@ -73,7 +116,7 @@
    sessions = state.sessions ?? []
  }
  $effect(() => {
-   if (selected && attention.has(selected)) {
+   if (selected && attention.has(selected) && graph.nodes.get(selected)?.status === 'waiting_for_input') {
      const next = new Set(attention)
      next.delete(selected)
      attention = next
@@ -82,10 +125,13 @@
  let removing=$state<{ids:string[];title:string;under:number;error?:string}>(),removeBusy=$state(false)
  function attach(id:string) {
    const live = sessionsOf(graph, id).filter(s => s.exit == null && s.attempt).at(-1)
-   if (live?.attempt) term = {id:live.attempt, title:graph.nodes.get(id)?.title ?? id, agent:live.agent}
+   if (live?.attempt) {
+     markChatSeen(id)
+     term = {id:live.attempt, nodeId:id, title:graph.nodes.get(id)?.title ?? id, agent:live.agent}
+   }
  }
  function inspect(attempt:string,agent:string){term={id:attempt,title:graph.nodes.get(selected??'')?.title??'Session output',agent,history:true}}
- function closeTerminal(){term=undefined;requestAnimationFrame(()=>document.querySelector<HTMLCanvasElement>('.canvas canvas')?.focus())}
+ function closeTerminal(){markChatSeen(term?.nodeId);term=undefined;requestAnimationFrame(()=>document.querySelector<HTMLCanvasElement>('.canvas canvas')?.focus())}
  function finishedGraphRoots(){
    return roots(graph,[...graph.nodes.keys()]).filter(root=>{
      const pending=[root]

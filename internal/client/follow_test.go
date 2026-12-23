@@ -91,3 +91,52 @@ func TestFollowReconnectsAndResnapshots(t *testing.T) {
 		t.Fatalf("restored selections %v", selections)
 	}
 }
+
+func TestFollowHandlesSessionsEventWithoutAdvancingCursor(t *testing.T) {
+	var afters []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/workspace":
+			_ = json.NewEncoder(w).Encode(store.Workspace{Cursor: 5})
+		case "/v1/events":
+			afters = append(afters, r.URL.Query().Get("after"))
+			w.Header().Set("Content-Type", "text/event-stream")
+			if len(afters) == 1 {
+				fmt.Fprint(w, "event: sessions\ndata: {}\n\n")
+				return
+			}
+			fmt.Fprint(w, "id: 6\ndata: {\"sequence\":6,\"kind\":\"node_status_changed\"}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}
+	c := &Client{http: &http.Client{Transport: transport}}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	var kinds []string
+	err := c.Follow(ctx, WorkspaceObserver{
+		Reset: func(store.Workspace, []string) {},
+		Apply: func(event store.Event) {
+			kinds = append(kinds, event.Kind)
+			if event.Sequence == 6 {
+				cancel()
+			}
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("follow: %v", err)
+	}
+	if !reflect.DeepEqual(kinds, []string{"sessions.activity", "node_status_changed"}) {
+		t.Fatalf("kinds = %v", kinds)
+	}
+	if !reflect.DeepEqual(afters, []string{"5", "5"}) {
+		t.Fatalf("expected reconnect after cursor 5, got %v", afters)
+	}
+}

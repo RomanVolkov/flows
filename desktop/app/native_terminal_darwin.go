@@ -4,6 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -fobjc-arc
+#cgo LDFLAGS: -lghostty-surface -framework AppKit -framework Carbon -framework CoreText -framework IOSurface -framework Metal -framework QuartzCore -framework UniformTypeIdentifiers -lc++
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>

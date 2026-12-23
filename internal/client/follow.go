@@ -129,12 +129,15 @@ func scanEvents(body io.Reader, cursor *int64, apply func(store.Event)) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 16*1024), localapi.MaxBodyBytes)
 	var payload strings.Builder
+	var eventName string
 	var id int64
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {
 		case line == "":
-			if payload.Len() != 0 {
+			if eventName == "sessions" {
+				apply(store.Event{Kind: "sessions.activity"})
+			} else if payload.Len() != 0 {
 				var event store.Event
 				if err := json.Unmarshal([]byte(payload.String()), &event); err != nil || id <= 0 || event.Sequence != id {
 					return fmt.Errorf("%w: event payload or ID", errInvalidStream)
@@ -145,7 +148,10 @@ func scanEvents(body io.Reader, cursor *int64, apply func(store.Event)) error {
 				}
 			}
 			payload.Reset()
+			eventName = ""
 			id = 0
+		case strings.HasPrefix(line, "event:"):
+			eventName = strings.TrimSpace(line[6:])
 		case strings.HasPrefix(line, "id:"):
 			value, err := strconv.ParseInt(strings.TrimSpace(line[3:]), 10, 64)
 			if err != nil {

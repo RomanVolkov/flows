@@ -87,7 +87,15 @@
     {#each rows as row, i (keyOf(row))}
       <button role="option" aria-selected={row===active} id={'palette-option-'+i} tabindex="-1"
         onmousedown={e=>e.preventDefault()} onclick={()=>choose(row)}>
-        <strong>{row.title}</strong><small>{row.detail}</small>
+        <strong>{row.title}</strong>
+        <span class="meta">
+          <small>{row.detail}</small>
+          {#if row.kind === 'harness'}
+            <span class="status-icon {row.status}"
+              aria-label={row.status === 'working' ? 'Working' : row.status === 'unread' ? 'Waiting for input (unread)' : 'Waiting for input'}
+              title={row.status === 'working' ? 'Working' : row.status === 'unread' ? 'Waiting for input (unread)' : 'Waiting for input'}></span>
+          {/if}
+        </span>
       </button>
     {/each}
   </div>
@@ -107,6 +115,12 @@
   [role=option][aria-selected=true] { border-color:var(--border); background:var(--surface); color:var(--accent); }
   strong, small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   small { font:10.25pt var(--mono); color:var(--text-2); }
+  .meta { display:inline-flex; align-items:center; gap:8px; min-width:0; flex-shrink:0; }
+  .status-icon { display:inline-block; flex:0 0 auto; box-sizing:border-box; border-radius:50%; }
+  .status-icon.working { width:12px; height:12px; border:2px solid color-mix(in srgb,var(--state-running) 25%,transparent); border-top-color:var(--state-running); animation:palette-spin 0.85s linear infinite; }
+  .status-icon.unread { width:9px; height:9px; background:var(--attention,var(--accent)); box-shadow:0 0 0 2px color-mix(in srgb,var(--attention,var(--accent)) 25%,transparent); }
+  .status-icon.waiting { width:9px; height:9px; border:1.5px solid var(--state-running); background:color-mix(in srgb,var(--state-running) 22%,transparent); }
+  @keyframes palette-spin { to { transform:rotate(360deg); } }
   p, footer { padding:8px 16px; margin:0; color:var(--text-2); font:11pt var(--mono); }
   footer { display:flex; gap:16px; border-top:1px solid var(--border-subtle); }
 </style>

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -23,22 +25,105 @@ import (
 	"github.com/romanvolkov/flows/internal/store"
 )
 
+type startupRecovery struct {
+	StandaloneNodes []string
+	WorkflowRunIDs  []string
+}
+
 func reconcileDaemonStartup(ctx context.Context, state *store.Store, sessions *SessionManager, runs *RunManager) (host.ReconcileReport, error) {
+	report, _, err := reconcileDaemonStartupWithRecovery(ctx, state, sessions, runs)
+	return report, err
+}
+
+func reconcileDaemonStartupWithRecovery(ctx context.Context, state *store.Store, sessions *SessionManager, runs *RunManager) (host.ReconcileReport, startupRecovery, error) {
+	previouslyActiveStandalone := make(map[string]string) // attemptID -> nodeID
+	if snap, err := state.Snapshot(ctx); err == nil {
+		for _, n := range snap.Nodes {
+			if n.Kind == "session" && n.ParentID == nil && n.AttemptID != nil &&
+				(n.Status == store.Running || n.Status == store.Ready || n.Status == store.Stopping) {
+				previouslyActiveStandalone[*n.AttemptID] = n.ID
+			}
+		}
+	}
+
 	report, err := sessions.Reconcile(ctx)
 	if err != nil {
-		return report, fmt.Errorf("reconcile sessions: %w", err)
+		return report, startupRecovery{}, fmt.Errorf("reconcile sessions: %w", err)
 	}
 	if err := runs.ReconcileIntents(ctx); err != nil {
-		return report, fmt.Errorf("reconcile launch intents: %w", err)
+		return report, startupRecovery{}, fmt.Errorf("reconcile launch intents: %w", err)
 	}
 	standaloneLive, err := sessions.ReconcileOrphanedWorkflowHosts(ctx)
 	if err != nil {
-		return report, fmt.Errorf("reconcile workflow hosts: %w", err)
+		return report, startupRecovery{}, fmt.Errorf("reconcile workflow hosts: %w", err)
 	}
-	if err := state.MarkUnfinishedRunsInterrupted(ctx, standaloneLive...); err != nil {
-		return report, fmt.Errorf("mark interrupted workflows: %w", err)
+	interruptedWorkflows, err := state.MarkUnfinishedRunsInterruptedReporting(ctx, standaloneLive...)
+	if err != nil {
+		return report, startupRecovery{}, fmt.Errorf("mark interrupted workflows: %w", err)
 	}
-	return report, nil
+
+	var recovery startupRecovery
+	recovery.WorkflowRunIDs = interruptedWorkflows
+	if len(previouslyActiveStandalone) > 0 {
+		if snap, err := state.Snapshot(ctx); err == nil {
+			seen := make(map[string]bool)
+			for _, n := range snap.Nodes {
+				if n.AttemptID == nil || n.Status != store.Interrupted {
+					continue
+				}
+				if origNodeID, ok := previouslyActiveStandalone[*n.AttemptID]; ok && origNodeID == n.ID && !slices.Contains(standaloneLive, *n.AttemptID) && !seen[n.ID] {
+					seen[n.ID] = true
+					recovery.StandaloneNodes = append(recovery.StandaloneNodes, n.ID)
+				}
+			}
+		}
+	}
+	return report, recovery, nil
+}
+
+func autoResumeOnStartup(ctx context.Context, socketPath string, runs *RunManager, workflows *workflowRunner, recovery startupRecovery) {
+	if len(recovery.StandaloneNodes) == 0 && len(recovery.WorkflowRunIDs) == 0 {
+		return
+	}
+	// Wait briefly until the daemon Unix socket is accepting connections so
+	// workflow result callback readiness probes succeed immediately.
+	if socketPath != "" {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return
+			}
+			conn, err := net.DialTimeout("unix", socketPath, 100*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+	for _, nodeID := range recovery.StandaloneNodes {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := runs.AutoResumeSession(ctx, nodeID); err != nil {
+			log.Printf("flows: auto-resume session %s: %v", nodeID, err)
+		}
+	}
+	for _, runID := range recovery.WorkflowRunIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		if workflows == nil || !workflows.shouldAutoResumeRun(ctx, runID) {
+			continue
+		}
+		if err := workflows.resumeRun(ctx, runID); err != nil {
+			log.Printf("flows: auto-resume workflow %s: %v", runID, err)
+		}
+	}
 }
 
 func Run(ctx context.Context, home paths.Home, build string) error {
@@ -71,7 +156,8 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	sessions := NewSessionManager(state, home.State)
 	runs := NewRunManager(home, state, sessions)
 	runs.SetWatcherContext(ctx)
-	if _, err := reconcileDaemonStartup(ctx, state, sessions, runs); err != nil {
+	_, recovery, err := reconcileDaemonStartupWithRecovery(ctx, state, sessions, runs)
+	if err != nil {
 		return err
 	}
 	defer runs.DetachHosts()
@@ -83,6 +169,7 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 	defer listener.Close()
 	go runs.WatchAdoptedHosts(ctx)
 	go runs.watchSessionNames(ctx)
+	go runs.watchAgentActivity(ctx)
 	libraryWorker := newLibraryReconciler(home)
 	go libraryWorker.run(ctx)
 	notifications, err := builtin.NewNotificationCenter(home.State)
@@ -116,6 +203,7 @@ func Run(ctx context.Context, home paths.Home, build string) error {
 		drained <- err
 	}()
 
+	go autoResumeOnStartup(ctx, home.Socket(), runs, workflows, recovery)
 	err = server.Serve(listener)
 	stop()
 	shutdownErr := <-drained
@@ -188,7 +276,7 @@ func handler(version Version, shutdown context.CancelFunc, state *store.Store, s
 			}
 		case "/v1/events":
 			if method(w, r, http.MethodGet) {
-				events(w, r, state)
+				events(w, r, state, sessions)
 			}
 		case "/v1/version":
 			if method(w, r, http.MethodGet) {

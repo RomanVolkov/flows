@@ -3,6 +3,7 @@
 package terminal
 
 /*
+#cgo LDFLAGS: -lghostty-vt
 #include <ghostty/vt.h>
 #include <errno.h>
 #include <stdio.h>

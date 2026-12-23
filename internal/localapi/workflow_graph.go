@@ -41,7 +41,7 @@ type stepResult struct {
 }
 
 func (r *workflowRunner) executeGraph(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun,
-	snapshot *workflow.LaunchSnapshot, steps []store.WorkflowStep, edges []store.WorkflowEdge, inputs map[string]any) (map[string]any, error) {
+	snapshot *workflow.LaunchSnapshot, steps []store.WorkflowStep, edges []store.WorkflowEdge, inputs map[string]any, resume *workflowResumeState) (map[string]any, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	def := snapshot.Compiled.Definition
@@ -56,6 +56,24 @@ func (r *workflowRunner) executeGraph(ctx context.Context, run store.WorkflowRun
 	}
 	finished := make(map[string]bool)
 	active := make(map[string]bool)
+	if resume != nil {
+		for _, step := range steps {
+			prev, ok := resume.byNodeID[step.NodeID]
+			if !ok || (prev.Status != store.Succeeded && prev.Status != store.Skipped) {
+				continue
+			}
+			finished[step.StepID] = true
+			out := decodeStoredOutputs(prev.Outputs)
+			bind.NodeOutputs[step.StepID] = out
+			if def.Nodes[step.StepID].ForEach != nil {
+				if rows, ok := decodeStoredFanOutItems(out); ok {
+					bind.FanOutOutputs[step.StepID] = rows
+				} else {
+					bind.FanOutOutputs[step.StepID] = []map[string]any{}
+				}
+			}
+		}
+	}
 	results := make(chan stepResult, len(steps))
 	milestones := engine.NewMilestoneRegistry()
 	var failure error
@@ -117,7 +135,7 @@ func (r *workflowRunner) executeGraph(ctx context.Context, run store.WorkflowRun
 			local.FanOutOutputs = maps.Clone(bind.FanOutOutputs)
 			active[step.StepID] = true
 			go func() {
-				out, err := r.executeWorkflowStep(ctx, run, spec, step, node, snapshot, local, len(dependencies[step.StepID]) > 0)
+				out, err := r.executeWorkflowStep(ctx, run, spec, step, node, snapshot, local, len(dependencies[step.StepID]) > 0, resume)
 				results <- stepResult{step.StepID, out, err}
 			}()
 		}
@@ -198,7 +216,11 @@ func (r *workflowRunner) registerWorkflowChildren(run store.WorkflowRun, steps [
 }
 
 func (r *workflowRunner) expandWorkflowStep(ctx context.Context, run store.WorkflowRun, spec store.NewWorkflowRun,
-	step store.WorkflowStep, node workflow.NodeSpec, snapshot *workflow.LaunchSnapshot, bind workflow.BindContext) (map[string]any, error) {
+	step store.WorkflowStep, node workflow.NodeSpec, snapshot *workflow.LaunchSnapshot, bind workflow.BindContext, resume *workflowResumeState) (map[string]any, error) {
+	var existingChildren map[string]store.StoredWorkflowStep
+	if resume != nil {
+		existingChildren = resume.byParent[step.NodeID]
+	}
 	if node.ForEach != nil {
 		raw, err := resolveWorkflowExpression(node.ForEach.Items, bind)
 		if err != nil {
@@ -239,8 +261,14 @@ func (r *workflowRunner) expandWorkflowStep(ctx context.Context, run store.Workf
 		}
 		node.ForEach, node.When = nil, ""
 		steps := make([]store.WorkflowStep, 0, len(children))
+		toAdd := make([]store.WorkflowStep, 0, len(children))
 		for _, child := range children {
-			next := operationStep(step.StepID, step.Key+"/item/"+url.PathEscape(child.ItemKey), node, snapshot)
+			key := step.Key + "/item/" + url.PathEscape(child.ItemKey)
+			if existing, ok := existingChildren[key]; ok {
+				steps = append(steps, existing.WorkflowStep)
+				continue
+			}
+			next := operationStep(step.StepID, key, node, snapshot)
 			if node.Repeat != nil {
 				next.Kind = "group"
 			}
@@ -250,20 +278,27 @@ func (r *workflowRunner) expandWorkflowStep(ctx context.Context, run store.Workf
 				return nil, err
 			}
 			steps = append(steps, next)
+			toAdd = append(toAdd, next)
 		}
-		if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, steps, nil); err != nil {
-			return nil, err
+		if len(toAdd) > 0 {
+			if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, toAdd, nil); err != nil {
+				return nil, err
+			}
 		}
 		defer r.registerWorkflowChildren(run, steps)()
 		var wait sync.WaitGroup
 		failures := make([]error, len(steps))
 		for i, child := range steps {
+			if existing, ok := existingChildren[child.Key]; ok && (existing.Status == store.Succeeded || existing.Status == store.Skipped) {
+				children[i].Outputs = decodeStoredOutputs(existing.Outputs)
+				continue
+			}
 			wait.Add(1)
 			go func(i int, child store.WorkflowStep) {
 				defer wait.Done()
 				local := bind
 				local.Item = items[i]
-				children[i].Outputs, failures[i] = r.executeWorkflowStep(ctx, run, spec, child, node, snapshot, local, false)
+				children[i].Outputs, failures[i] = r.executeWorkflowStep(ctx, run, spec, child, node, snapshot, local, false, resume)
 			}(i, child)
 		}
 		wait.Wait()
@@ -278,17 +313,29 @@ func (r *workflowRunner) expandWorkflowStep(ctx context.Context, run store.Workf
 		rule := node.Repeat
 		node.Repeat, node.When = nil, ""
 		for iteration := 1; ; iteration++ {
-			child := operationStep(step.StepID, fmt.Sprintf("%s/repeat/%d", step.Key, iteration), node, snapshot)
-			child.Iteration = iteration
-			child.Label = fmt.Sprintf("%s [%d]", step.StepID, iteration)
-			if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, []store.WorkflowStep{child}, nil); err != nil {
-				return nil, err
-			}
-			unregister := r.registerWorkflowChildren(run, []store.WorkflowStep{child})
-			out, err := r.executeWorkflowStep(ctx, run, spec, child, node, snapshot, bind, false)
-			unregister()
-			if err != nil {
-				return nil, err
+			key := fmt.Sprintf("%s/repeat/%d", step.Key, iteration)
+			var out map[string]any
+			var err error
+			if existing, ok := existingChildren[key]; ok && existing.Status == store.Succeeded {
+				out = decodeStoredOutputs(existing.Outputs)
+			} else {
+				var child store.WorkflowStep
+				if existing, ok := existingChildren[key]; ok {
+					child = existing.WorkflowStep
+				} else {
+					child = operationStep(step.StepID, key, node, snapshot)
+					child.Iteration = iteration
+					child.Label = fmt.Sprintf("%s [%d]", step.StepID, iteration)
+					if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, []store.WorkflowStep{child}, nil); err != nil {
+						return nil, err
+					}
+				}
+				unregister := r.registerWorkflowChildren(run, []store.WorkflowStep{child})
+				out, err = r.executeWorkflowStep(ctx, run, spec, child, node, snapshot, bind, false, resume)
+				unregister()
+				if err != nil {
+					return nil, err
+				}
 			}
 			local := bind
 			local.CurrentOutputs = out
@@ -324,11 +371,21 @@ func (r *workflowRunner) expandWorkflowStep(ctx context.Context, run store.Workf
 		return nil, err
 	}
 	children, edges := graphSteps(child, step.Key), graphEdges(child)
-	if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, children, edges); err != nil {
-		return nil, err
+	toAdd := make([]store.WorkflowStep, 0, len(children))
+	for i, c := range children {
+		if existing, ok := existingChildren[c.Key]; ok {
+			children[i] = existing.WorkflowStep
+		} else {
+			toAdd = append(toAdd, c)
+		}
+	}
+	if len(toAdd) > 0 {
+		if err := r.state.AddWorkflowSteps(ctx, run.RunID, step.NodeID, toAdd, edges); err != nil {
+			return nil, err
+		}
 	}
 	defer r.registerWorkflowChildren(run, children)()
-	return r.executeGraph(ctx, run, spec, child, children, edges, inputs)
+	return r.executeGraph(ctx, run, spec, child, children, edges, inputs, resume)
 }
 
 func resolveWorkflowExpression(expr string, bind workflow.BindContext) (any, error) {
